@@ -6,7 +6,7 @@
 import os from 'node:os';
 import { providerForRemote, type OriginProvider } from '../providers/registry.js';
 import { NON_INTERACTIVE_GIT_ENV } from '../utils/git-env.js';
-import type { CiStatus, PullRequestRef } from '../providers/types.js';
+import type { CiStatus, GitProvider, PrCreateOptions, PullRequestRef } from '../providers/types.js';
 import { sanitizePrUrl, type PrUrl } from './pr-url.js';
 import type { DeliveryKey, UnresolvedCreate } from './delivery-schema.js';
 import type { DeliveryFailure } from './step-state.js';
@@ -54,6 +54,8 @@ export type DeliveryFault =
   | { kind: 'lookup_failed'; provider: string }
   | { kind: 'create_failed'; provider: string }
   | { kind: 'create_unconfirmed'; provider: string }
+  /** The open request of a host where it does not follow its branch (`updatePullRequest`) was not brought up to the branch. */
+  | { kind: 'update_failed'; provider: string; pr: PrUrl }
   | { kind: 'unsafe_url'; provider: string }
   | { kind: 'withdrawn' };
 
@@ -153,7 +155,7 @@ export async function deliverPr(job: DeliveryJob, gate: CreateGate): Promise<Del
 
   if (checked.commit !== tip.commit) return 'busy';
 
-  if (found.kind === 'found') return { ok: true, pr: found.pr };
+  if (found.kind === 'found') return updated(provider, found.pr, { ...requestOf(job, changed.files, provider), repo });
   const gated = await gate();
 
   if (gated === 'busy') return 'busy';
@@ -162,14 +164,7 @@ export async function deliverPr(job: DeliveryJob, gate: CreateGate): Promise<Del
   let answered = false;
 
   try {
-    await provider.createPullRequest({
-      // A pull request of one file is named for it, as a proposed task or skill is; any other for the step that made it.
-      repo, source: job.key.branch, target: job.target, title: `${job.runName}: ${changed.files.length === 1 ? changed.files[0] : job.key.step}`,
-      description: `Opened by TeamAI for review: workflow ${job.runName}, run ${job.runId}, step ${job.key.step}, pass ${job.key.pass}.\n\nBase commit: ${job.base}\n\nTeamAI never merges this pull request.`,
-      // Run outside the member checkout, so the provider's CLI can neither push from it nor read its branch.
-      cwd: os.tmpdir(),
-      spawnTimeoutMs: DELIVERY_TIMEOUT_MS,
-    });
+    await provider.createPullRequest({ ...requestOf(job, changed.files, provider), repo });
     answered = true;
   } catch {
     // A create that failed or timed out may still have opened the request, so the lookup below decides.
@@ -184,6 +179,35 @@ export async function deliverPr(job: DeliveryJob, gate: CreateGate): Promise<Del
   if (opened.kind === 'unsafe') return failed({ kind: 'unsafe_url', provider: provider.name });
 
   return failed({ kind: answered || opened.kind === 'failed' ? 'create_unconfirmed' : 'create_failed', provider: provider.name });
+}
+
+/** The request a delivery opens for `job`, or brings up to its branch where the host needs that, without its repo. */
+function requestOf(job: DeliveryJob, files: readonly string[], provider: GitProvider): Omit<PrCreateOptions, 'repo'> {
+  return {
+    // A pull request of one file is named for it, as a proposed task or skill is; any other for the step that made it.
+    source: job.key.branch, target: job.target, title: `${job.runName}: ${files.length === 1 ? files[0] : job.key.step}`,
+    description: `Opened by TeamAI for review: workflow ${job.runName}, run ${job.runId}, step ${job.key.step}, pass ${job.key.pass}.\n\nBase commit: ${job.base}\n\nTeamAI never merges this pull request.`,
+    // Run outside the member checkout, so the provider's CLI can neither push from it nor read its branch. A host whose
+    // request does not follow its branch is sent the branch's diff, which the checkout reads without fetching its history.
+    cwd: provider.updatePullRequest ? job.checkout : os.tmpdir(),
+    spawnTimeoutMs: DELIVERY_TIMEOUT_MS,
+  };
+}
+
+/**
+ * The receipt of the open request `pr`. A host whose request does not follow its branch is told about the branch first,
+ * and a request it did not update is not kept, so no receipt names a request that leaves the step's work out.
+ */
+async function updated(provider: GitProvider, pr: PrUrl, request: PrCreateOptions): Promise<DeliveryOutcome> {
+  if (!provider.updatePullRequest) return { ok: true, pr };
+
+  try {
+    await provider.updatePullRequest(request);
+  } catch {
+    return failed({ kind: 'update_failed', provider: provider.name, pr });
+  }
+
+  return { ok: true, pr };
 }
 
 /**
@@ -398,6 +422,11 @@ export function deliveryFailure({ runId, key, recordedHead, openedBy }: Pick<Del
       return {
         code: 'delivery_failed',
         message: `PR delivery for step "${step}" failed: the ${fault.provider} host may have opened a pull request from branch ${branch}, but TeamAI could not confirm it. No receipt was recorded. Check its credentials and its access to the repository, then run: ${retry}`,
+      };
+    case 'update_failed':
+      return {
+        code: 'delivery_failed',
+        message: `PR delivery for step "${step}" failed: the ${fault.provider} provider did not bring its open pull request ${fault.pr} up to branch ${branch}, so it may still show earlier work. Check its credentials and its access to the repository. The work is kept on origin in branch ${branch}. Then run: ${retry}`,
       };
     case 'unsafe_url':
       return {

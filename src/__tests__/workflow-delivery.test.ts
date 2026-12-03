@@ -399,6 +399,31 @@ describe('delivering a step', () => {
     expect(gh.calls().map((call) => call.args[0])).toEqual(['api']);
   });
 
+  it('brings the open pull request of a host where it does not follow its branch up to the branch, and keeps no receipt until it is', async () => {
+    const { config, cwd, root, runId } = await fixture(FIX_THEN_REVIEW);
+    const fix = await take(config, runId);
+    if (!fix.workspace) throw new Error('fix has no workspace');
+    const to = pushWork(root, fix);
+    const branch = fix.workspace.branch;
+    const job = { key: { step: 'fix', pass: 1, settledAt: 2, branch, head: to }, runId, runName: 'ship', checkout: cwd, base: fix.workspace.base.commit, target: 'main', childWork: [] };
+    const open = 'https://github.com/fixture/app/pull/4';
+    const update = vi.fn<NonNullable<GitProvider['updatePullRequest']>>().mockRejectedValueOnce(new Error('the host refused the update')).mockResolvedValue(open);
+    const create = providerDouble(async () => open, async () => open, 'github.com', update);
+
+    const refused = await deliverPr(job, async () => 'open');
+    if (refused === 'busy' || refused.ok) throw new Error(`expected a fault, got ${JSON.stringify(refused)}`);
+    expect(refused.fault).toEqual({ kind: 'update_failed', provider: 'github', pr: open });
+    const { message } = deliveryFailure(job, refused.fault);
+    expect(message).toContain(open);
+    expect(message).toContain(`branch ${branch}`);
+
+    expect(await deliverPr(job, async () => 'open')).toEqual({ ok: true, pr: open });
+    expect(update.mock.calls.map(([request]) => [request.repo, request.source, request.target])).toEqual([['fixture/app', branch, 'main'], ['fixture/app', branch, 'main']]);
+    // The diff of the branch is read where its history already is.
+    expect(update.mock.calls[1]?.[0].cwd).toBe(cwd);
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it('cancels a delivering step: it delivers nothing and its dependents do not run', async () => {
     const { config, runId } = await fixture(FIX_THEN_REVIEW);
     const fix = await take(config, runId);
@@ -1032,11 +1057,11 @@ describe('reported URLs from a driver', () => {
 });
 
 /**
- * Puts a provider double on the fixture's GitHub origin: `findOpen` answers lookups and `create` opens requests. Returns
- * the create spy, so a test can show what was asked of the host.
+ * Puts a provider double on the fixture's GitHub origin: `findOpen` answers lookups, `create` opens requests, and
+ * `update`, when given, brings an open one up to its branch. Returns the create spy, so a test can show what was asked of the host.
  */
-function providerDouble(findOpen: PullRequestLookup['findOpen'], create: GitProvider['createPullRequest'], hostname = 'github.com') {
-  const provider = new GitHubProvider();
+function providerDouble(findOpen: PullRequestLookup['findOpen'], create: GitProvider['createPullRequest'], hostname = 'github.com', update?: GitProvider['updatePullRequest']) {
+  const provider = Object.assign(new GitHubProvider(), update ? { updatePullRequest: update } : {});
   const createSpy = vi.spyOn(provider, 'createPullRequest').mockImplementation(create);
   vi.spyOn(registry, 'providerForRemote').mockReturnValue({ kind: 'provider', provider, pullRequests: { findOpen, history: async () => [] }, repo: 'fixture/app', hostname });
   return createSpy;
