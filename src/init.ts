@@ -9,8 +9,9 @@ import { hasUserScopeInstall, loadMemberSettings, markMemberSettingsWritten, sav
 import { codexTrustPolicy, deliveredHookFiles, describeUnappliedTeamHooks, hasTeamaiHooks, reconcileHooks, reconcileTeamHooksForConfig, reportCodexTrust, trustCodexForScope } from './hooks.js';
 import { configureGitUser, resolveAnchors, initRepo, isGitRepo, getRemoteUrl, getConfiguredRemoteUrl, remotesMatch, redactGitCredentials, pullRepoFastForward, DetachedTeamRepoError, pushRepoDirectly, autoPushViaMR, gitBlockTimeoutMs, createGitWithBlockTimeout } from './utils/git.js';
 import { withTimeout } from './utils/async.js';
-import { getProvider, detectProvider, detectProviderForInit, RepoNotFoundError, OrganizationNotFoundError, RepoCreatePermissionError } from './providers/index.js';
+import { cloneTargetOf, getProvider, detectProvider, detectProviderForInit, probePhabricator, RepoNotFoundError, OrganizationNotFoundError, RepoCreatePermissionError } from './providers/index.js';
 import { parseGenericGitExistingRemote } from './providers/git/repo-url.js';
+import { parsePhabricatorExistingRemote } from './providers/phabricator/repo-url.js';
 import { probeSelfHostedGitLab } from './providers/gitlab/probe.js';
 import { ensureDir, writeFile, writeFileAtomic, pathExists, readFileSafe, remove } from './utils/fs.js';
 import { queueOwner, sameQueueOwner, setAsideQueueOnModeSwitch } from './utils/pending-learnings.js';
@@ -860,6 +861,8 @@ async function newTeamConfigProvider(input: string, providerName: string, forced
   const detected = detectProvider(input);
 
   if (detected !== 'git') return detected;
+
+  if (await probePhabricator(input)) return 'phabricator';
   const gitlab = await probeSelfHostedGitLab(input);
 
   if (!gitlab) return 'git';
@@ -1687,7 +1690,9 @@ export async function initSelfMode(options: GlobalOptions & {
   try {
     repoInfo = providerName === 'git'
       ? parseGenericGitExistingRemote(remoteUrl)
-      : provider.parseRepoInput(remoteUrl);
+      : providerName === 'phabricator'
+        ? parsePhabricatorExistingRemote(remoteUrl)
+        : provider.parseRepoInput(remoteUrl);
   } catch (e) {
     log.error(`Could not parse the business repo remote "${redactGitCredentials(remoteUrl)}": ${e instanceof Error ? e.message : String(e)}`);
     process.exit(1);
@@ -1701,7 +1706,7 @@ export async function initSelfMode(options: GlobalOptions & {
   let username: string;
 
   try {
-    username = await provider.authenticate();
+    username = await provider.authenticate(repoInfo.httpsUrl);
     authSpin.succeed(`Authenticated as ${username}`);
   } catch (e) {
     authSpin.fail(`Authentication failed: ${e instanceof Error ? e.message : String(e)}`);
@@ -2243,11 +2248,11 @@ export async function init(options: GlobalOptions & {
 
   try {
     if (provider.isAuthenticated()) {
-      username = await provider.authenticate();
+      username = await provider.authenticate(repoInfo.httpsUrl);
       authSpin.succeed(isGenericGit ? `Using Git identity ${username}` : `Authenticated as ${username}`);
     } else {
       authSpin.info(isGenericGit ? 'Resolving Git identity' : 'Not logged in — starting authentication');
-      username = await provider.authenticate();
+      username = await provider.authenticate(repoInfo.httpsUrl);
       log.success(isGenericGit ? `Using Git identity ${username}` : `Authenticated as ${username}`);
     }
   } catch (e) {
@@ -2458,9 +2463,7 @@ export async function init(options: GlobalOptions & {
 
     const cloneSpin = (await spinner('Cloning team repo...')).start();
 
-    const cloneTarget = provider.name === 'git'
-      ? repoInfo.httpsUrl
-      : `${repoInfo.owner}/${repoInfo.repo}`;
+    const cloneTarget = cloneTargetOf(provider, repoInfo);
 
     try {
       provider.cloneRepo(cloneTarget, localPath);

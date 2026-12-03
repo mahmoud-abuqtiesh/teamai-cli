@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { loadTeamConfig, autoDetectInit, loadLocalConfig, detectProjectConfig, NotInitializedError } from './config.js';
 import { assertAttachedTeamRepo, createGit, DetachedTeamRepoError, pullRepo } from './utils/git.js';
 import { parseFrontmatter } from './utils/frontmatter.js';
-import { detectProvider, getProvider } from './providers/index.js';
+import { cloneTargetOf, detectProvider, getProvider } from './providers/index.js';
 import { log, spinner } from '@teamai/shared/log';
 import {
   pathExists,
@@ -428,11 +428,7 @@ async function ensureSourceRepo(source: SourceConfig, force: boolean, dryRun = f
     const provider = getProvider(providerName);
     const repoInfo = provider.parseRepoInput(source.repo);
 
-    const cloneTarget = provider.name === 'git'
-      ? repoInfo.httpsUrl
-      : `${repoInfo.owner}/${repoInfo.repo}`;
-
-    provider.cloneRepo(cloneTarget, repoDir);
+    provider.cloneRepo(cloneTargetOf(provider, repoInfo), repoDir);
     await recordSourcePull(source);
 
     cloneSpin.succeed(`[source:${source.name}] Cloned`);

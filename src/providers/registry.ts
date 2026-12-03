@@ -1,4 +1,4 @@
-import type { GitProvider, PullRequestLookup } from './types.js';
+import type { GitProvider, PullRequestLookup, RepoInfo } from './types.js';
 import { TGitProvider } from './tgit/index.js';
 import { GitHubProvider } from './github/index.js';
 import { CNBProvider } from './cnb/index.js';
@@ -6,6 +6,7 @@ import { GitLabProvider } from './gitlab/index.js';
 import { GitCodeProvider } from './gitcode/index.js';
 import { CodeupProvider } from './codeup/index.js';
 import { GenericGitProvider } from './git/index.js';
+import { PhabricatorProvider, answersAsPhabricator, configuredPhabricatorHosts, phabricatorWebHostFor } from './phabricator/index.js';
 import { getCurrentPackageName } from '../package-info.js';
 import { probeSelfHostedGitLab } from './gitlab/probe.js';
 import { makeProviderRegistry, type ProviderDefinition } from '@teamai/provider-core/registry';
@@ -20,6 +21,8 @@ import { makeProviderRegistry, type ProviderDefinition } from '@teamai/provider-
 //  git@git.woa.com:o/r.git         tgit
 //  owner/repo (bare)               <fallback — see getDefaultProvider>
 //  https://<unknown-host>/o/r      git (transport-only generic provider)
+//  ssh://git@<phab-host>/source/r  phabricator, when ~/.arcrc, PHABRICATOR_URL or
+//                                  TEAMAI_PHABRICATOR_HOST names the host
 //
 // The fallback is based on which distribution channel the CLI was installed
 // from:
@@ -38,6 +41,7 @@ const DEFINITIONS = [
   { name: 'gitlab', hosts: ['gitlab.com'], defaultEligible: true, create: () => new GitLabProvider() },
   { name: 'gitcode', hosts: ['gitcode.com'], defaultEligible: true, create: () => new GitCodeProvider() },
   { name: 'codeup', hosts: ['codeup.aliyun.com'], defaultEligible: true, create: () => new CodeupProvider() },
+  { name: 'phabricator', hosts: [], defaultEligible: false, create: () => new PhabricatorProvider() },
   { name: 'git', hosts: [], defaultEligible: false, create: () => new GenericGitProvider() },
 ] as const satisfies readonly ProviderDefinition<string, GitProvider>[];
 
@@ -92,7 +96,7 @@ export function detectProvider(input: string): string {
   if (httpsMatch) {
     const host = httpsMatch[1].toLowerCase();
 
-    return resolveHostProvider(host);
+    return resolveHostProvider(host, trimmed);
   }
 
   // ssh:// URL: extract host through URL parsing.
@@ -100,7 +104,7 @@ export function detectProvider(input: string): string {
     try {
       const host = new URL(trimmed).hostname.toLowerCase();
 
-      return resolveHostProvider(host);
+      return resolveHostProvider(host, trimmed);
     } catch {
       return 'git';
     }
@@ -112,7 +116,7 @@ export function detectProvider(input: string): string {
   if (sshMatch) {
     const host = sshMatch[1].toLowerCase();
 
-    return resolveHostProvider(host);
+    return resolveHostProvider(host, trimmed);
   }
 
   // Bare owner/repo — use distribution-based default.
@@ -128,6 +132,8 @@ export async function detectProviderForInit(input: string): Promise<string> {
   const provider = detectProvider(input);
 
   if (provider !== 'git') return provider;
+
+  if (await probePhabricator(input)) return 'phabricator';
   const detected = await probeSelfHostedGitLab(input);
 
   if (detected) {
@@ -146,8 +152,33 @@ export async function detectProviderForInit(input: string): Promise<string> {
  * configured self-hosted GitLab instance, then the transport-only generic
  * provider for arbitrary hosts.
  */
-function resolveHostProvider(host: string): string {
-  return REGISTRY.nameForHost(host) ?? detectSelfHostedGitLabHost(host) ?? 'git';
+function resolveHostProvider(host: string, url: string): string {
+  return REGISTRY.nameForHost(host) ?? detectSelfHostedGitLabHost(host) ?? detectPhabricatorHost(host, url) ?? 'git';
+}
+
+/** 'phabricator' for a Diffusion clone URL on a host `~/.arcrc` or the Phabricator env vars name, compared without a port. */
+function detectPhabricatorHost(host: string, url: string): string | null {
+  if (!isDiffusionPath(hostingUrl(url))) return null;
+
+  return configuredPhabricatorHosts().includes(host.replace(/:\d+$/, '')) ? 'phabricator' : null;
+}
+
+const DIFFUSION_PATH = /^\/(?:source\/[^/]+|diffusion\/(?:[A-Z]+|[1-9]\d*)(?:\/[^/]+)?)\/?$/;
+
+function isDiffusionPath(hosted: URL | undefined): hosted is URL {
+  return hosted !== undefined && DIFFUSION_PATH.test(hosted.pathname.replace(/\.git$/i, ''));
+}
+
+/**
+ * Whether an unconfigured host with a Diffusion clone path answers Conduit as Phabricator does. Only paths shaped like
+ * Diffusion's are probed, and over HTTPS without a token, so nothing reaches a host that is not one.
+ */
+export async function probePhabricator(input: string, timeoutMs = 5_000): Promise<boolean> {
+  const hosted = hostingUrl(input.trim());
+
+  if (!isDiffusionPath(hosted)) return false;
+
+  return answersAsPhabricator(`https://${hosted.hostname}`, timeoutMs);
 }
 
 /**
@@ -200,6 +231,14 @@ function configuredGitLabHosts(): string[] {
 // ─── Provider Factory ────────────────────────────────────
 
 /**
+ * What `cloneRepo` takes for `repoInfo`: the clone URL itself for a provider whose `owner/repo` cannot name one (generic
+ * Git, and Phabricator's SSH host and port), else `owner/repo`.
+ */
+export function cloneTargetOf(provider: GitProvider, repoInfo: RepoInfo): string {
+  return provider.name === 'git' || provider.name === 'phabricator' ? repoInfo.httpsUrl : `${repoInfo.owner}/${repoInfo.repo}`;
+}
+
+/**
  * Get a provider instance by name.
  * Defaults to the distribution-based default provider when no name is given.
  */
@@ -230,7 +269,8 @@ export function getProviderFromUrl(repoUrl: string): GitProvider {
 /**
  * A checkout's origin as workflow delivery reaches it: through a provider that can look up its pull requests, or git
  * alone. `hostname` is the host the origin's pull requests are on: its web host, which an ssh or scp remote shares, since
- * a self-hosted GitLab refuses a GITLAB_URL on another host than TEAMAI_GITLAB_HOST.
+ * a self-hosted GitLab refuses a GITLAB_URL on another host than TEAMAI_GITLAB_HOST. A Phabricator's is the host of its
+ * web UI, which may differ from its SSH host.
  */
 export type OriginProvider =
   | { kind: 'provider'; provider: GitProvider; pullRequests: PullRequestLookup; repo: string; hostname: string }
@@ -252,8 +292,10 @@ export function providerForRemote(remoteUrl: string): OriginProvider {
 
   try {
     const { owner, repo } = provider.parseRepoInput(hosted.href);
+    // Diffusion may serve SSH on another host than its web UI, where its revisions are.
+    const hostname = provider.name === 'phabricator' ? phabricatorWebHostFor(hosted.hostname) : hosted.hostname;
 
-    return { kind: 'provider', provider, pullRequests: provider.pullRequests, repo: `${owner}/${repo}`, hostname: hosted.hostname };
+    return { kind: 'provider', provider, pullRequests: provider.pullRequests, repo: `${owner}/${repo}`, hostname };
   } catch {
     return { kind: 'transport' };
   }

@@ -1776,7 +1776,7 @@ describe('init --provider', () => {
   });
 
   it('accepts every provider name the team config accepts', () => {
-    for (const name of ['tgit', 'github', 'cnb', 'gitlab', 'gitcode', 'git']) {
+    for (const name of ['tgit', 'github', 'cnb', 'gitlab', 'gitcode', 'phabricator', 'git']) {
       expect(resolveInitProvider(name)).toBe(name);
     }
     expect(resolveInitProvider(undefined)).toBeUndefined();
@@ -1784,7 +1784,7 @@ describe('init --provider', () => {
 
   it('rejects an unknown provider and names the valid ones', () => {
     expect(() => resolveInitProvider('GitLab')).toThrow(
-      'Invalid --provider "GitLab". Use one of: tgit, github, cnb, gitlab, gitcode, codeup, git, '
+      'Invalid --provider "GitLab". Use one of: tgit, github, cnb, gitlab, gitcode, codeup, phabricator, git, '
       + 'or omit --provider to detect it from the repo URL.',
     );
   });

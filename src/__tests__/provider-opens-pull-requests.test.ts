@@ -50,6 +50,14 @@ describe('providerOpensPullRequests', () => {
     expect(providerOpensPullRequests(team('acme/team', 'cnb'), local('https://cnb.cool/acme/team.git'))).toBe(true);
   });
 
+  it('says yes for phabricator when the remote is a Diffusion clone URL, though a bare owner/repo names none there', () => {
+    expect(providerOpensPullRequests(team('acme/team', 'phabricator'), local('ssh://git@phab.example.test:2222/source/team.git'))).toBe(true);
+  });
+
+  it('says no for phabricator when neither input is a Diffusion clone URL', () => {
+    expect(providerOpensPullRequests(team('acme/team', 'phabricator'), local('https://phab.example.test/acme/team.git'))).toBe(false);
+  });
+
   it('says no when no input names a repository, whichever provider', () => {
     expect(providerOpensPullRequests(team('', 'cnb'), local(''))).toBe(false);
   });

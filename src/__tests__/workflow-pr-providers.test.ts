@@ -425,6 +425,15 @@ describe('GitCode pull request lookup', () => {
 });
 
 describe('the provider of a checkout origin', () => {
+  // Detection reads ~/.arcrc and the Phabricator variables for a host no provider names.
+  beforeEach(() => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'teamai-origin-home-'));
+    dirs.push(home);
+    for (const name of ['HOME', 'USERPROFILE', 'APPDATA']) vi.stubEnv(name, home);
+    vi.stubEnv('PHABRICATOR_URL', '');
+    vi.stubEnv('TEAMAI_PHABRICATOR_HOST', 'phab.example.test');
+  });
+
   it.each([
     ['https://user:secret@github.com/acme/app.git', 'github', 'acme/app'],
     ['ssh://git@github.com/acme/app.git', 'github', 'acme/app'],
@@ -432,6 +441,7 @@ describe('the provider of a checkout origin', () => {
     ['git@gitlab.com:acme/platform/app.git', 'gitlab', 'acme/platform/app'],
     ['https://git.woa.com/acme/app.git', 'tgit', 'acme/app'],
     ['https://gitcode.com/acme/app.git', 'gitcode', 'acme/app'],
+    ['ssh://git@phab.example.test:2222/source/app.git', 'phabricator', 'phab.example.test/source/app'],
   ])('reads the provider and the repository from %s', (remote, provider, repo) => {
     vi.stubEnv('GITLAB_URL', ''); vi.stubEnv('TEAMAI_GITLAB_HOST', '');
     const origin = providerForRemote(remote);
@@ -442,6 +452,7 @@ describe('the provider of a checkout origin', () => {
     ['https://github.com/acme/app.git', '', 'github.com'],
     ['ssh://git@github.com:22/acme/app.git', '', 'github.com'],
     ['git@gl.example.com:acme/app.git', 'https://gl.example.com:8443', 'gl.example.com'],
+    ['ssh://git@phab.example.test:2222/source/app.git', '', 'phab.example.test'],
   ])('reads the host the pull requests of %s are on', (remote, gitlabUrl, host) => {
     vi.stubEnv('GITLAB_URL', gitlabUrl); vi.stubEnv('TEAMAI_GITLAB_HOST', '');
     const origin = providerForRemote(remote);

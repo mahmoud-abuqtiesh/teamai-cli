@@ -75,11 +75,23 @@ export interface Provider<TMergeRequest = unknown> {
   readonly name: string;
   parseRepoInput(input: string): RepoInfo;
   isAuthenticated(): boolean;
-  authenticate(): Promise<string>;
+  /** The signed-in user's name. `repoUrl`, when given, is the repository it is for, on a provider with several instances. */
+  authenticate(repoUrl?: string): Promise<string>;
   ensureInstalled(): Promise<void>;
   cloneRepo(repo: string, localPath: string): void;
   createRepo(owner: string, repo: string): Promise<void>;
   createPullRequest(opts: PrCreateOptions): Promise<string>;
+  /**
+   * Present on a host whose review requests do not follow their branch (Phabricator's Differential): brings the open
+   * request of `opts.source` into `opts.target` up to the branch's head, opening one when none is open, and returns its
+   * URL. A caller that finds an open request after pushing the branch calls it where another host needs nothing.
+   */
+  updatePullRequest?(opts: PrCreateOptions): Promise<string>;
+  /**
+   * True on a host that refuses a push rewriting a branch by default (Phabricator's dangerous change protection): a
+   * branch teamai rebuilds gets a commit on top of its old tip instead of a force-push.
+   */
+  readonly keepsBranchHistory?: boolean;
   readonly pullRequests: PullRequestLookup | null;
   fetchMergeRequest?(url: string): Promise<TMergeRequest>;
   listOrgRepos?(org: string, opts?: { maxRepos?: number }): Promise<OrgRepoInfo[]>;

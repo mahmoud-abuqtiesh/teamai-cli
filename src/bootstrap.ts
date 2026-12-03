@@ -145,7 +145,7 @@ async function planSelfBootstrap(
     }
 
     try {
-      username = await provider.authenticate();
+      username = await provider.authenticate(remoteUrl);
     } catch {
       log.debug('[bootstrap] could not resolve username; skipping');
 

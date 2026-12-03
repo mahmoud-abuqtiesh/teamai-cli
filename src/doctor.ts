@@ -925,6 +925,16 @@ export async function buildChecks(ctx: DoctorContext, stage: CheckStage = 'docto
       fix: 'Export CODEUP_TOKEN (a Yunxiao/Codeup Personal Access Token), or run `teamai init` '
         + 'to paste one interactively. YUNXIAO_TOKEN is accepted as an alias.',
     });
+  } else if (providerName === 'phabricator') {
+    // Phabricator needs no CLI: the Conduit token `arc install-certificate` keeps in ~/.arcrc, or PHABRICATOR_TOKEN.
+    const { phabricatorUserFor } = await import('./providers/phabricator/index.js');
+    checks.push({
+      name: 'Phabricator Conduit token works',
+      source: 'provider',
+      check: async () => phabricatorUserFor(localConfig.repo.remote).then(() => true, () => false),
+      fix: 'Run `arc install-certificate <your Phabricator URL>`, or export PHABRICATOR_URL and PHABRICATOR_TOKEN '
+        + '(a Conduit API token from Settings > Conduit API Tokens).',
+    });
   }
 
   checks.push(

@@ -80,9 +80,9 @@ describe('getDefaultProvider (fallback)', () => {
     expect(getDefaultProvider()).toBe('github');
   });
 
-  it('ignores unknown TEAMAI_DEFAULT_PROVIDER values', () => {
+  it.each(['bitbucket', 'phabricator'])('ignores TEAMAI_DEFAULT_PROVIDER=%s, which is unknown or cannot read a bare owner/repo', (value) => {
     setPackageName('teamai-cli');
-    process.env.TEAMAI_DEFAULT_PROVIDER = 'bitbucket';
+    process.env.TEAMAI_DEFAULT_PROVIDER = value;
     // Falls through to package-name-based default (public npm → github).
     expect(getDefaultProvider()).toBe('github');
   });
