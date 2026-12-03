@@ -5,6 +5,7 @@ import { fetchGitCodeMR } from './providers/gitcode/mr-fetch.js';
 import { fetchGitHubPR } from './providers/github/mr-fetch.js';
 import { parseGitHubPullUrl } from './providers/github/api-url.js';
 import { fetchGitLabMR } from './providers/gitlab/mr-fetch.js';
+import { configuredPhabricatorHosts } from './providers/phabricator/config.js';
 import { fetchTGitMR } from './providers/tgit/mr-fetch.js';
 import type { MRData, MRFetchOptions, MRThread } from './types.js';
 import { log } from '@teamai/shared/log';
@@ -53,7 +54,25 @@ export async function fetchMR(url: string, opts: MRFetchOptions): Promise<MRData
     return fetchGitLabMR(url, opts);
   }
 
-  throw new Error(`Unsupported MR URL: ${url}. Only GitHub, TGit, GitLab and GitCode are supported`);
+  throw phabricatorRevisionError(url) ?? new Error(`Unsupported MR URL: ${url}. Only GitHub, TGit, GitLab and GitCode are supported`);
+}
+
+/** The error for a Differential revision URL (`/D<id>` on a configured Phabricator host), else undefined. */
+export function phabricatorRevisionError(url: string): Error | undefined {
+  let parsed: URL;
+
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+
+  if (!/^\/D[1-9]\d*\/?$/.test(parsed.pathname) || !configuredPhabricatorHosts().includes(parsed.hostname)) return undefined;
+
+  return new Error(
+    `teamai cannot import Phabricator revisions yet (${url}). `
+    + 'Write the learning yourself and share it with `teamai contribute --file <path>`.',
+  );
 }
 
 /** Characters of the prompt the review threads may take (#1187). */

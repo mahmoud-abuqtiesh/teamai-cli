@@ -14,6 +14,7 @@ import { getGitLabToken } from '../providers/gitlab/gitlab-api.js';
 import { githubApiUrlFor, githubTokenFor, parseGitHubPullUrl, type GitHubPull } from '../providers/github/api-url.js';
 import { parseGitLabMRUrl } from '../providers/gitlab/mr-fetch.js';
 import { TEAMAI_COMMENT_SIGNATURE } from '../providers/mr-threads.js';
+import { phabricatorRevisionError } from '../import-mr.js';
 import { paginateGitLab } from './gitlab-paginate.js';
 import { log } from '@teamai/shared/log';
 
@@ -77,7 +78,7 @@ export function parseMrUrl(url: string): ParsedMrUrl {
     }
   }
 
-  throw new Error(`Cannot parse MR URL: ${url}; only GitHub, TGit and GitLab are supported`);
+  throw phabricatorRevisionError(url) ?? new Error(`Cannot parse MR URL: ${url}; only GitHub, TGit and GitLab are supported`);
 }
 
 // ─── Comment formatting ──────────────────────────────────────

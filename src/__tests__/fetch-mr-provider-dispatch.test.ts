@@ -12,7 +12,7 @@
  *
  * The parsers themselves are stubbed: this file tests dispatch only.
  */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // `vi.mock` is hoisted above the imports, so its factories run before any
 // top-level `const` initializer would. `vi.hoisted` moves these stubs up with
@@ -35,6 +35,10 @@ const providers = { github, tgit, gitlab, gitcode };
 
 beforeEach(() => {
   for (const fn of Object.values(providers)) fn.mockClear();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 /** The single provider that received the call. */
@@ -94,5 +98,18 @@ describe('fetchMR rejects unknown URLs', () => {
   it('mentions GitCode in the error so users know it is supported', async () => {
     await expect(fetchMR('https://example.com/r/pull/1', {}))
       .rejects.toThrow(/GitCode/);
+  });
+
+  it.each([
+    ['https://phab.example.test/D123', /Phabricator revisions/],
+    ['https://other.example.test/D123', /Unsupported MR URL/],
+  ])('rejects the revision URL %s by whether its host is a configured Phabricator', async (url, error) => {
+    vi.stubEnv('PHABRICATOR_URL', '');
+    vi.stubEnv('PHABRICATOR_TOKEN', '');
+    vi.stubEnv('TEAMAI_PHABRICATOR_HOST', 'phab.example.test');
+    // ~/.arcrc is %APPDATA%\.arcrc on Windows: point it at the test's isolated home.
+    vi.stubEnv('APPDATA', process.env.HOME);
+    await expect(fetchMR(url, {})).rejects.toThrow(error);
+    expect(called()).toEqual([]);
   });
 });
