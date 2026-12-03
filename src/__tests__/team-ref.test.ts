@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { autoPushTeamRepo, autoPushViaMR, checkoutMaster, createGit, prepareExplicitBranch, pullRepo, pullRepoFastForward, pushRepoBranch, pushRepoDirectly, resetToCleanMaster } from '../utils/git.js';
+import { autoPushTeamRepo, autoPushViaMR, checkoutMaster, createGit, keepingParents, prepareExplicitBranch, pullRepo, pullRepoFastForward, pushRepoBranch, pushRepoDirectly, resetToCleanMaster } from '../utils/git.js';
 import { LocalConfigSchema, type LocalConfig } from '../types.js';
 import { loadLocalConfigForScope, saveLocalConfigForScope } from '../config.js';
 import * as gitModule from '../utils/git.js';
@@ -403,29 +403,29 @@ describe('unborn team clone compatibility', () => {
   });
 });
 
+async function fixture(name: string) {
+  const remote = path.join(root, `${name}.git`);
+  const seed = path.join(root, `${name}-seed`);
+  const localPath = path.join(root, name);
+  await fs.mkdir(seed);
+  await createGit(root).raw(['init', '--bare', '-b', 'main', remote]);
+  const seedGit = createGit(seed);
+  await seedGit.init(['-b', 'main']);
+  await seedGit.addConfig('user.name', 'Test');
+  await seedGit.addConfig('user.email', 'test@example.com');
+  await fs.writeFile(path.join(seed, 'teamai.yaml'), 'team: test\n');
+  await seedGit.add('.');
+  await seedGit.commit('team');
+  await seedGit.push([remote, 'main']);
+  await createGit(root).clone(remote, localPath);
+  const git = createGit(localPath);
+  await git.addConfig('user.name', 'Test');
+  await git.addConfig('user.email', 'test@example.com');
+
+  return { remote, seed, localPath, git };
+}
+
 describe('pushRepoBranch explicit destination', () => {
-  async function fixture(name: string) {
-    const remote = path.join(root, `${name}.git`);
-    const seed = path.join(root, `${name}-seed`);
-    const localPath = path.join(root, name);
-    await fs.mkdir(seed);
-    await createGit(root).raw(['init', '--bare', '-b', 'main', remote]);
-    const seedGit = createGit(seed);
-    await seedGit.init(['-b', 'main']);
-    await seedGit.addConfig('user.name', 'Test');
-    await seedGit.addConfig('user.email', 'test@example.com');
-    await fs.writeFile(path.join(seed, 'teamai.yaml'), 'team: test\n');
-    await seedGit.add('.');
-    await seedGit.commit('team');
-    await seedGit.push([remote, 'main']);
-    await createGit(root).clone(remote, localPath);
-    const git = createGit(localPath);
-    await git.addConfig('user.name', 'Test');
-    await git.addConfig('user.email', 'test@example.com');
-
-    return { remote, localPath, git };
-  }
-
   it('extends the destination branch a previous push left locally', async () => {
     const { localPath, git } = await fixture('explicit-local');
 
@@ -748,6 +748,77 @@ describe('pushRepoBranch explicit destination', () => {
     expect((await git.show(['origin/release/shared:a.txt'])).trim()).toBe('a');
     expect((await git.show(['origin/release/shared:other.txt'])).trim()).toBe('other');
     expect((await git.show(['origin/release/shared:b.txt'])).trim()).toBe('b');
+  });
+});
+
+describe('pushRepoBranch rebuilding an open request\'s branch on an origin that refuses rewrites', () => {
+  const branch = 'teamai/push/member/1';
+
+  /** The branch pushed with a.txt and b.txt to an origin that refuses rewrites and deletions, as Phabricator does. */
+  async function pushedBranch(name: string) {
+    const made = await fixture(name);
+    const origin = createGit(made.remote);
+    await origin.addConfig('receive.denyNonFastForwards', 'true');
+    await origin.addConfig('receive.denyDeletes', 'true');
+    await fs.writeFile(path.join(made.localPath, 'a.txt'), 'a');
+    await fs.writeFile(path.join(made.localPath, 'b.txt'), 'b');
+    await expect(pushRepoBranch(made.localPath, 'first', ['a.txt', 'b.txt'], branch)).resolves.toBe(true);
+    await checkoutMaster(made.localPath);
+    const tipOf = async (ref: string) => (await origin.revparse([ref])).trim();
+
+    return { ...made, origin, tipOf, tip: await tipOf(branch) };
+  }
+
+  it.each([
+    ['the default branch has not moved', false, ['tip']],
+    ['the default branch moved', true, ['tip', 'main']],
+  ])('stacks the rebuilt tree on the old tip when %s', async (_, mainMoves, expected) => {
+    const { remote, origin, seed, localPath, tipOf, tip } = await pushedBranch(`keep-history-${mainMoves}`);
+
+    if (mainMoves) {
+      await fs.writeFile(path.join(seed, 'main.txt'), 'main');
+      await createGit(seed).add('main.txt');
+      await createGit(seed).commit('main moves');
+      await createGit(seed).push([remote, 'main']);
+      // push pulls the default branch before it rebuilds a branch on it.
+      await pullRepo(localPath);
+    }
+
+    const main = await tipOf('main');
+    await fs.writeFile(path.join(localPath, 'a.txt'), 'a2');
+
+    await expect(pushRepoBranch(localPath, 'again', ['a.txt'], branch, { reuseBranch: true, keepHistory: true })).resolves.toBe(true);
+
+    const pushed = await tipOf(branch);
+    expect((await origin.raw(['log', '-1', '--format=%P', pushed])).trim().split(' ')).toEqual(expected.map((parent) => (parent === 'tip' ? tip : main)));
+    // Rebuilt from the default branch: b.txt, which only the old tip held, is gone.
+    expect((await origin.raw(['diff', '--name-status', `main...${pushed}`])).trim()).toBe('A\ta.txt');
+    expect(await origin.show([`${pushed}:a.txt`])).toBe('a2');
+  });
+
+  it.each([
+    ['the tree origin already holds', { 'a.txt': 'a', 'b.txt': 'b' }, { keepHistory: true }, false],
+    ['a rebuild without keepHistory, whose force-push that origin refuses', { 'a.txt': 'a2' }, {}, expect.stringContaining('non-fast-forward')],
+  ])('leaves the branch as it was for %s', async (_, files, opts, outcome) => {
+    const { localPath, tipOf, tip } = await pushedBranch(`keep-history-unchanged-${Object.keys(opts).length}`);
+    for (const [file, text] of Object.entries(files)) await fs.writeFile(path.join(localPath, file), text);
+
+    const settled = await pushRepoBranch(localPath, 'again', Object.keys(files), branch, { reuseBranch: true, ...opts })
+      .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
+
+    expect(settled).toEqual(outcome);
+    expect(await tipOf(branch)).toBe(tip);
+  });
+
+  it.each([
+    ['a tip that holds the base', 'local-only', 'origin/main', ['tip']],
+    ['a tip and a base that diverged', 'local-only', 'origin/no-config', ['tip', 'base']],
+    ['unrelated histories', 'origin/teamai-reports', 'origin/main', ['tip', 'base']],
+  ])('keepingParents for %s', async (_, tipRef, baseRef, expected) => {
+    const git = createGit(clone);
+    const [tip, base] = await Promise.all([tipRef, baseRef].map(async (ref) => (await git.revparse([ref])).trim()));
+
+    expect(await keepingParents(git, tip, base)).toEqual(expected.map((parent) => (parent === 'tip' ? tip : base)));
   });
 });
 

@@ -10,7 +10,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { push } from '../push.js';
+import { createPrWithFallback, push } from '../push.js';
+import { getProvider } from '../providers/index.js';
 import { createGit as mockedCreateGit } from '../utils/git.js';
 import { git as gitAt } from '../workflow/worktree.js';
 import { log } from '@teamai/shared/log';
@@ -598,6 +599,49 @@ describe('push() with an open PR', () => {
       expect(mockPushRepoBranch.mock.calls[0][4]).toEqual({ reuseBranch: true });
       expect(outcome.completed).toBe(true);
     });
+
+    it('stacks on the branch and brings the recorded PR up to it on a host where it does not follow its branch', async () => {
+      const recorded = 'https://review.example.test/D5';
+      const updatePullRequest = vi.fn().mockResolvedValue(recorded);
+      mockLoadStateForScope.mockResolvedValue(makeState([makeEntry({ prUrl: recorded })]));
+      const provider = {
+        parseRepoInput: () => ({ owner: 'test', repo: 'repo' }),
+        createPullRequest: mockCreatePullRequest,
+        pullRequests: { findOpen: async () => recorded, history: async () => [] },
+        updatePullRequest,
+        keepsBranchHistory: true,
+      };
+
+      const outcome = { completed: false };
+      await vi.mocked(getProvider).withImplementation(() => provider as never, () => push({}, outcome));
+
+      expect(mockPushRepoBranch.mock.calls[0][4]).toEqual({ reuseBranch: true, keepHistory: true });
+      expect(updatePullRequest).toHaveBeenCalledTimes(1);
+      expect(mockCreatePullRequest).not.toHaveBeenCalled();
+      expect(outcome.completed).toBe(true);
+    });
+
+    it('brings the recorded PR up to an unchanged branch on a host where it does not follow its branch', async () => {
+      // A run cut short between its push and the update left the PR behind the branch it already pushed.
+      const recorded = 'https://review.example.test/D5';
+      const updatePullRequest = vi.fn().mockResolvedValue(recorded);
+      mockPushRepoBranch.mockResolvedValue(false);
+      mockLoadStateForScope.mockResolvedValue(makeState([makeEntry({ prUrl: recorded })]));
+      const provider = {
+        parseRepoInput: () => ({ owner: 'test', repo: 'repo' }),
+        createPullRequest: mockCreatePullRequest,
+        pullRequests: { findOpen: async () => recorded, history: async () => [] },
+        updatePullRequest,
+        keepsBranchHistory: true,
+      };
+
+      const outcome = { completed: false };
+      await vi.mocked(getProvider).withImplementation(() => provider as never, () => push({}, outcome));
+
+      expect(updatePullRequest).toHaveBeenCalledTimes(1);
+      expect(mockCreatePullRequest).not.toHaveBeenCalled();
+      expect(outcome.completed).toBe(false);
+    });
   });
 
   // Codex review finding 11: the recovery must also work when the tree is
@@ -655,6 +699,37 @@ describe('push() with an open PR', () => {
       expect(mockCreatePullRequest).not.toHaveBeenCalled();
       expect(outcome.completed).toBe(false);
     });
+  });
+});
+
+describe('createPrWithFallback with an open PR of the branch', () => {
+  const found = 'https://review.example.test/D5';
+
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([
+    ['tells a host where the PR does not follow its branch, and returns what it answers', true, 'https://review.example.test/D5?updated'],
+    ['returns the PR unchanged where the push was the update', false, found],
+  ])('%s', async (_case, updates, expected) => {
+    const updatePullRequest = vi.fn().mockResolvedValue('https://review.example.test/D5?updated');
+    const provider = {
+      parseRepoInput: () => ({ owner: 'test', repo: 'repo' }),
+      createPullRequest: mockCreatePullRequest,
+      pullRequests: { findOpen: async () => found, history: async () => [] },
+      ...(updates ? { updatePullRequest } : {}),
+    };
+
+    let prUrl: string | null = null;
+    await vi.mocked(getProvider).withImplementation(() => provider as never, async () => {
+      prUrl = await createPrWithFallback(
+        { repo: 'test/repo' }, { repo: { remote: 'https://github.com/test/repo.git', localPath: '/tmp/unused-teamai-pr-repo' } },
+        'teamai/push/testuser/20260827-065032', 'Title', 'Body', { reuseExisting: true },
+      );
+    });
+
+    expect(prUrl).toBe(expected);
+    expect(updatePullRequest.mock.calls).toEqual(updates ? [[expect.objectContaining({ repo: 'test/repo', source: 'teamai/push/testuser/20260827-065032', target: 'main' })]] : []);
+    expect(mockCreatePullRequest).not.toHaveBeenCalled();
   });
 });
 

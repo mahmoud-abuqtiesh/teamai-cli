@@ -1206,7 +1206,7 @@ export async function pushRepoBranch(
   message: string,
   files: string[],
   branchName: string,
-  opts: { reuseBranch?: boolean; initPush?: boolean; explicitBranch?: boolean } = {},
+  opts: { reuseBranch?: boolean; initPush?: boolean; explicitBranch?: boolean; keepHistory?: boolean } = {},
 ): Promise<boolean> {
   const git = opts.initPush ? createGitWithBlockTimeout(localPath) : createGit(localPath);
   const remote = createGitWithBlockTimeout(localPath);
@@ -1282,6 +1282,13 @@ export async function pushRepoBranch(
       await leaveAndDeletePushBranch(git, defaultBranch, branchName);
 
       return false;
+    }
+
+    if (opts.keepHistory) {
+      await stackOnRemoteTip(git, branchName, message);
+      await remote.push(['--progress', '-u', 'origin', branchName]);
+
+      return true;
     }
 
     await remote.push(['--progress', '--force-with-lease', '-u', 'origin', branchName]);
@@ -1610,6 +1617,31 @@ async function settleExplicitWithoutCommit(
   }
 
   return false;
+}
+
+/**
+ * Moves the branch at HEAD, rebuilt on the default branch, onto a commit of the same tree on top of the tip origin has,
+ * so pushing it is a fast-forward a host refusing rewrites accepts. A branch origin lacks is left as it is.
+ */
+async function stackOnRemoteTip(git: SimpleGit, branchName: string, message: string): Promise<void> {
+  const tip = (await git.revparse([`refs/remotes/origin/${branchName}`]).catch(() => '')).trim();
+
+  if (!tip) return;
+
+  const parents = await keepingParents(git, tip, (await git.revparse(['HEAD^'])).trim());
+  const commit = (await git.raw(['commit-tree', 'HEAD^{tree}', ...parents.flatMap((p) => ['-p', p]), '-m', message])).trim();
+  await git.reset(['--soft', commit]);
+}
+
+/**
+ * The parents of a commit that rebuilds a branch on `base` without rewriting it: its old `tip`, then `base` unless the
+ * tip already holds it, so the branch still diffs against `base` alone.
+ */
+export async function keepingParents(git: SimpleGit, tip: string, base: string): Promise<string[]> {
+  // simple-git resolves a failing `--is-ancestor` that prints nothing, so the merge base is compared instead.
+  const shared = (await git.raw(['merge-base', base, tip]).catch(() => '')).trim();
+
+  return shared === base ? [tip] : [tip, base];
 }
 
 /**

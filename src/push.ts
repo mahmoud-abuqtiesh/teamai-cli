@@ -430,6 +430,18 @@ async function warnKeptCopiesTheTeamChanged(
 }
 
 /**
+ * Advice for a push Phabricator refused as a rewrite, which it refuses unless an administrator allows it: only provider
+ * phabricator adds commits to a branch instead. `localProvider` is the member's own `init --provider`, which outranks
+ * the team's.
+ */
+export function logDangerousChangeHint(message: string, localProvider: string | undefined): void {
+  if (!/DANGEROUS CHANGE|dangerous change protection/i.test(message)) return;
+  const fix = localProvider ? 'Run `teamai init --provider phabricator` on this machine' : 'Set provider: phabricator in teamai.yaml';
+
+  log.info(`Phabricator refused rewriting the branch of an open review. ${fix}, so teamai adds commits to it instead, or ask an administrator to allow dangerous changes on the repository.`);
+}
+
+/**
  * Create a PR/MR via the configured provider with standard error handling.
  * Returns the PR URL on success, or null if creation failed (branch is still pushed).
  */
@@ -465,9 +477,16 @@ async function createPrWithFallback(
       }).catch(() => undefined);
 
       if (existing) {
-        mrSpin.succeed(`Existing PR updated: ${existing}`);
+        // A host whose request does not follow its branch is told about the push; elsewhere the push was the update.
+        const updated = provider.updatePullRequest
+          ? await provider.updatePullRequest({
+            repo, source: branchName, target: targetBranch, title, description, cwd: localConfig.repo.localPath, spawnTimeoutMs: opts.spawnTimeoutMs,
+          })
+          : existing;
 
-        return existing;
+        mrSpin.succeed(`Existing PR updated: ${updated}`);
+
+        return updated;
       }
     }
 
@@ -1076,8 +1095,12 @@ async function pushGroup(args: {
 
     // An explicit --branch names the destination only for a group with no open
     // PR to reuse; a reuse group keeps its recorded branch.
+    const provider = getProvider(localConfig.provider ?? teamConfig.provider);
+
+    const reuseOptions = provider.keepsBranchHistory ? { reuseBranch: true, keepHistory: true } : { reuseBranch: true };
+
     const pushOptions = reuse
-      ? { reuseBranch: true }
+      ? reuseOptions
       : branch
         ? { reuseBranch: false, explicitBranch: true }
         : { reuseBranch: false };
@@ -1101,6 +1124,7 @@ async function pushGroup(args: {
     // an entry may proceed past the no-change gate to (re)create the PR for the
     // already-pushed branch; it must NOT re-push (nothing changed) (#702 follow-up).
     const needsPrRetry = Boolean(reuse) && !reuse?.prUrl;
+    const description = `Pushed ${items.length} resource(s):\n${items.map((i) => `- [${i.type}] ${i.name}`).join('\n')}`;
 
     if (!hasChanges && !needsPrRetry) {
       // Genuinely nothing to do: a brand-new branch with no changes, or a reuse
@@ -1110,6 +1134,12 @@ async function pushGroup(args: {
           ? `No changes to push (PR already up to date: ${reuse.prUrl ?? branchName})`
           : 'No changes to push (files already up to date)',
       );
+
+      // A request that does not follow its branch misses a push when the run that made it was cut short before the
+      // update: bring it up to the branch, which costs one lookup when it already is.
+      if (reuse?.prUrl && provider.updatePullRequest) {
+        await createPrWithFallback(teamConfig, localConfig, branchName, commitMsg, description, { reuseExisting: true });
+      }
 
       return 'nochange';
     }
@@ -1123,7 +1153,7 @@ async function pushGroup(args: {
     let prUrl: string | null;
     let prFailed = false;
 
-    if (reuse?.prUrl) {
+    if (reuse?.prUrl && !provider.updatePullRequest) {
       // A PR already tracks this branch, so the force-push above updated it in
       // place — don't create a duplicate.
       prUrl = reuse.prUrl;
@@ -1140,8 +1170,9 @@ async function pushGroup(args: {
         localConfig,
         branchName,
         commitMsg,
-        `Pushed ${items.length} resource(s):\n${items.map((i) => `- [${i.type}] ${i.name}`).join('\n')}`,
-        { reuseExisting: branch !== undefined },
+        description,
+        // A recorded request on a host where it does not follow the branch is found again and updated.
+        { reuseExisting: branch !== undefined || Boolean(reuse?.prUrl) },
       );
 
       if (!prUrl) {
@@ -1181,6 +1212,8 @@ async function pushGroup(args: {
     return prFailed ? 'pr-failed' : 'pushed';
   } catch (e) {
     pushSpin.fail(`Push failed: ${e instanceof Error ? e.message : String(e)}`);
+
+    logDangerousChangeHint(e instanceof Error ? e.message : String(e), localConfig.provider);
 
     if (workingTreeDirtied) {
       try {
