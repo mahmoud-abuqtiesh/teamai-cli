@@ -4,7 +4,7 @@
 
 ---
 
-TeamAI CLI 通过 provider 抽象层支持多个 Git 托管平台。当前实现了七个：
+TeamAI CLI 通过 provider 抽象层支持多个 Git 托管平台。当前实现了八个：
 
 | Provider | Host            | 认证方式                            | 建议场景              |
 |----------|-----------------|--------------------------------------|----------------------|
@@ -15,6 +15,7 @@ TeamAI CLI 通过 provider 抽象层支持多个 Git 托管平台。当前实现
 | `codeup` | codeup.aliyun.com | git 走 SSH Key，OpenAPI 走 `CODEUP_TOKEN`，或 init 交互粘贴 | 阿里云云效 Codeup 用户 |
 | `git`    | 任意 Git host   | 系统 Git Credential Helper 或 SSH Key | 自建 Gitea 等其他平台 |
 | `tgit`   | git.woa.com     | `gf` CLI（自动下载）+ `~/.netrc`     | 腾讯内部团队          |
+| `phabricator` | 自托管的 Phabricator 或 Phorge 实例 | `arc install-certificate`（`~/.arcrc`）或 `PHABRICATOR_TOKEN` 环境变量 | 在 Differential 中评审的团队 |
 
 ## Provider 自动检测
 
@@ -34,9 +35,13 @@ https://gitcode.com/org/repo(.git)      → gitcode
 git@gitcode.com:org/repo.git            → gitcode
 https://codeup.aliyun.com/org/group/repo(.git) → codeup
 git@codeup.aliyun.com:org/group/repo.git → codeup
+ssh://git@phabricator.example.com/source/repo.git → phabricator（已知的 Phabricator host）
+https://phabricator.example.com/diffusion/R/repo.git → phabricator（已知的 Phabricator host）
 https://git.example.com/group/repo.git  → git
 git@git.example.com:group/repo.git      → git
 ```
+
+Phabricator URL 按 host 识别，详见 [Phabricator Provider](#phabricator-providerphorge)。
 
 初始化成功后，provider 选择会写入 team 仓库的 `teamai.yaml` 的 `provider` 字段，后续 `push` / `pull` 都按这个值来；成员用 `--provider` 保存在本机的选择优先于它（见下节）。
 
@@ -46,7 +51,7 @@ git@git.example.com:group/repo.git      → git
 teamai init https://gitlab.example.com/group/repo --provider git
 ```
 
-取值：`tgit`、`github`、`cnb`、`gitlab`、`gitcode`、`codeup`、`git`。`git` 不需要平台 token，用已有的 Git 凭据；PR/MR 需要自己到 Git 平台上创建。该选择只影响本机。自建 GitLab 用 `--provider gitlab` 时仍需设置 `GITLAB_URL` 和 `GITLAB_TOKEN`。
+取值：`tgit`、`github`、`cnb`、`gitlab`、`gitcode`、`codeup`、`phabricator`、`git`。`git` 不需要平台 token，用已有的 Git 凭据；PR/MR 需要自己到 Git 平台上创建。该选择只影响本机。自建 GitLab 用 `--provider gitlab` 时仍需设置 `GITLAB_URL` 和 `GITLAB_TOKEN`。
 
 ## 通用 Git Provider（自建/私有仓库）
 
@@ -292,9 +297,112 @@ Codeup 仓库路径为多级（组织 → 可选嵌套群组 → 仓库），地
 
 Codeup 不设默认 email 域，使用用户的 git 全局配置。
 
+## Phabricator Provider（Phorge）
+
+Phabricator 和 Phorge 用 Diffusion 托管 team 仓库，用 Differential 评审变更。
+Git 用你自己的 SSH Key 或 Git Credential Helper 克隆和推送，与通用 `git` provider 一致。
+TeamAI 通过 Phabricator 的 API Conduit 创建和更新 revision，不需要其他 CLI。
+
+### 认证
+
+为你的实例运行一次 `arc install-certificate`：
+
+```bash
+arc install-certificate https://phabricator.example.com
+```
+
+它把 Conduit API token 写入 `~/.arcrc`（Windows 上是 `%APPDATA%\.arcrc`），TeamAI 从那里读取 token。
+没有 `arc` 或在 CI 中，设置实例地址和在 Settings > Conduit API Tokens 生成的 token：
+
+```bash
+export PHABRICATOR_URL=https://phabricator.example.com
+export PHABRICATOR_TOKEN=api-xxxxxxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+`PHABRICATOR_TOKEN` 只对 `PHABRICATOR_URL` 指向的实例优先于 `~/.arcrc`。
+TeamAI 从不把它发给其他 host；没有设置 `PHABRICATOR_URL` 时会忽略它。
+`teamai doctor` 会检查 token 是否可用。
+
+### 仓库 URL 与检测
+
+使用 Diffusion 的克隆 URL，SSH 或 HTTPS 均可；实例以纯 HTTP 提供服务时也可以用 HTTP：
+
+```bash
+teamai init ssh://git@phabricator.example.com/source/team-ai.git
+teamai init https://phabricator.example.com/diffusion/TEAM/team-ai.git
+```
+
+路径为 `/source/<name>.git`、`/diffusion/<CALLSIGN>/<name>.git` 或 `/diffusion/<id>/<name>.git`。
+callsign 只能是大写字母。
+内嵌凭据的 URL 会被拒绝；请使用 SSH Key 或 Git Credential Helper。
+
+URL 的路径是 Diffusion 路径，且 host 是 `~/.arcrc` 中的 host、`PHABRICATOR_URL` 的 host，或 `TEAMAI_PHABRICATOR_HOST`（逗号分隔）列出的 host 时，会被识别为 `phabricator`。
+`teamai init` 还会对带 Diffusion 路径的未知 host 发起不带 token 的 HTTPS 请求，看它是否以 Phabricator 的方式应答。
+`--provider phabricator` 会跳过检测。
+
+SSH host 与 Web host 不同时，例如 `https://phabricator.example.com` 的克隆地址是 `ssh://git@vcs.example.com/source/team-ai.git`，列出 SSH host：
+
+```bash
+export TEAMAI_PHABRICATOR_HOST=vcs.example.com
+```
+
+TeamAI 会通过 `PHABRICATOR_URL`（如已设置）访问该 host 的实例，否则使用 `~/.arcrc` 中唯一的实例。
+`~/.arcrc` 中有多个实例时，还要设置 `PHABRICATOR_URL=https://phabricator.example.com`。
+`~/.arcrc` 中该实例的 token 仍然适用。
+
+TeamAI 不创建仓库。
+请先在 Diffusion 中创建；仓库不存在时，`teamai init` 会打印 Diffusion 创建表单的链接并停止。
+
+### 推送与评审
+
+`teamai push` 为每个推送分支创建一个 Differential revision，并把 `teamai.yaml` 的 reviewers 加为评审人。
+评审人是 Phabricator 用户名，或以 `#<slug>` 表示的项目。
+在 YAML 中项目要加引号，因为 `#` 在 YAML 中表示注释：
+
+```yaml
+provider: phabricator
+reviewers:
+  - alice
+  - "#agent-resources"
+```
+
+Phabricator 不认识的评审人会被跳过并给出警告。
+推送者本人不会被加为自己 revision 的评审人，因为 Phabricator 拒绝作者担任评审人。
+revision 仍处于打开状态时再次推送同一资源，TeamAI 会在同一分支上追加一个提交，并用新的 diff 更新该 revision。
+它从不改写分支。
+
+### 落地
+
+TeamAI 从不落地（land）revision。
+revision 被接受后，由评审人用 arc 落地：
+
+```bash
+arc patch D123
+arc land
+```
+
+`arc land` 会关闭该 revision。
+
+### 需要注意
+
+- Phabricator 的危险变更保护（dangerous change protection）会拒绝改写或删除分支的推送。
+  所以 TeamAI 追加提交，而不是强制推送。
+  这也意味着 TeamAI 的推送分支在落地后仍留在服务器上，直到管理员删除它们。
+- 工作流运行成功后会删除它在 origin 上的分支，`teamai doctor --fix` 会清理运行留下的内容（[运行留下的分支](workflow.md#运行留下的分支)）。
+  在 Phabricator 仓库上，这些删除以及任何改写分支的工作流步骤，都需要该仓库允许危险变更。
+  否则这些分支会保留，运行给出警告，之后每次 `teamai doctor --fix` 都会再试。
+- 每个二进制文件都在一次请求中上传，而 Phabricator 单次请求最多存储 8 MB。
+  更大的二进制文件无法上传，revision 也不会被创建或更新。
+- 查找一个分支的 revision 时，最多读取仓库的 1,000 个 revision。
+  仓库中的 revision 更多时，查找会失败，而不是根据部分列表作答。
+
+### 默认 email 域
+
+Phabricator Provider 不设默认 email 域，使用用户的 git 全局配置。
+
 ## 在 `teamai.yaml` 中指定 Provider
 
-除了 URL 自动检测，也可以在 team 仓库的 `teamai.yaml` 中显式写 `provider: github`、`provider: tgit`、`provider: cnb`、`provider: gitlab`、`provider: gitcode`、`provider: codeup` 或 `provider: git` 强制切换。一个典型的 `teamai.yaml`：
+除了 URL 自动检测，也可以在 team 仓库的 `teamai.yaml` 中显式写 `provider: github`、`provider: tgit`、`provider: cnb`、`provider: gitlab`、`provider: gitcode`、`provider: codeup`、`provider: phabricator` 或 `provider: git` 强制切换。一个典型的 `teamai.yaml`：
 
 ```yaml
 team: my-team

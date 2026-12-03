@@ -15,11 +15,14 @@ TGit's `gf` CLI is the exception: it supports only macOS / Linux, and its path i
 
 ## Steps
 
-A provider is a TypeScript interface (see [`src/providers/types.ts`](../../src/providers/types.ts)). Adding a provider with platform API support (GitLab, Bitbucket, Gitea and the like) takes:
+A provider implements the `Provider` interface in [`packages/provider-core/src/contract.ts`](../../packages/provider-core/src/contract.ts), which [`src/providers/types.ts`](../../src/providers/types.ts) names `GitProvider`.
+Adding a provider with platform API support (GitLab, Bitbucket, Gitea and the like) takes:
 
 1. A new `src/providers/<name>/` directory
-2. An implementation of the `GitProvider` interface: `parseRepoInput` / `authenticate` / `cloneRepo` / `createRepo` / `createPullRequest` / `getDefaultEmailDomain`
-3. Registration in `HOST_MAP` and `PROVIDERS` in [`src/providers/registry.ts`](../../src/providers/registry.ts)
+2. An implementation of the `GitProvider` interface: `parseRepoInput` / `authenticate` / `cloneRepo` / `createRepo` / `createPullRequest` / `getDefaultEmailDomain`.
+   A host whose review requests do not follow their branch, such as Phabricator's Differential, also implements `updatePullRequest`.
+   A host that refuses a push rewriting a branch sets `keepsBranchHistory`, so teamai adds a commit on top of the branch instead of force-pushing.
+3. An entry in `DEFINITIONS` in [`src/providers/registry.ts`](../../src/providers/registry.ts), and the name in `ProviderNameSchema` in [`src/types.ts`](../../src/types.ts), without which `--provider` and `teamai.yaml` refuse it
 4. Unit tests, modeled on [`src/__tests__/github-provider.test.ts`](../../src/__tests__/github-provider.test.ts)
 
 The [GitCode provider design](../designs/gitcode-provider.md) is a worked example. PRs are welcome.

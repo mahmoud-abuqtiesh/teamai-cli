@@ -4,7 +4,7 @@
 
 ---
 
-TeamAI CLI talks to Git hosting platforms through a provider layer. Seven providers are implemented:
+TeamAI CLI talks to Git hosting platforms through a provider layer. Eight providers are implemented:
 
 | Provider | Host | Authentication | Suggested for |
 |----------|------|----------------|---------------|
@@ -15,6 +15,7 @@ TeamAI CLI talks to Git hosting platforms through a provider layer. Seven provid
 | `codeup` | codeup.aliyun.com | SSH key for git, `CODEUP_TOKEN` for the OpenAPI, or paste a token during init | Aliyun Yunxiao (云效) Codeup users |
 | `git` | any Git host | The system Git credential helper or an SSH key | Self-hosted Gitea and other platforms |
 | `tgit` | git.woa.com | `gf` CLI (downloaded automatically) + `~/.netrc` | Tencent internal teams |
+| `phabricator` | a self-hosted Phabricator or Phorge instance | `arc install-certificate` (`~/.arcrc`) or the `PHABRICATOR_TOKEN` environment variable | Teams that review in Differential |
 
 ## Provider auto-detection
 
@@ -34,9 +35,13 @@ https://gitcode.com/org/repo(.git)      → gitcode
 git@gitcode.com:org/repo.git            → gitcode
 https://codeup.aliyun.com/org/group/repo(.git) → codeup
 git@codeup.aliyun.com:org/group/repo.git → codeup
+ssh://git@phabricator.example.com/source/repo.git → phabricator (a known Phabricator host)
+https://phabricator.example.com/diffusion/R/repo.git → phabricator (a known Phabricator host)
 https://git.example.com/group/repo.git  → git
 git@git.example.com:group/repo.git      → git
 ```
+
+A Phabricator URL is recognized by its host, as [the Phabricator provider](#phabricator-provider-phorge) describes.
 
 After a successful init the provider is written to the `provider` field of the team repo's `teamai.yaml`, and later `push` / `pull` runs follow that value. A member's own `--provider` choice, saved on their machine, takes precedence over it (next section).
 
@@ -46,7 +51,7 @@ After a successful init the provider is written to the `provider` field of the t
 teamai init https://gitlab.example.com/group/repo --provider git
 ```
 
-Values: `tgit`, `github`, `cnb`, `gitlab`, `gitcode`, `codeup`, `git`. `git` needs no platform token and uses your existing Git credentials; open PRs/MRs on the Git host yourself. The choice only affects your machine. A self-hosted GitLab with `--provider gitlab` still needs `GITLAB_URL` and `GITLAB_TOKEN`.
+Values: `tgit`, `github`, `cnb`, `gitlab`, `gitcode`, `codeup`, `phabricator`, `git`. `git` needs no platform token and uses your existing Git credentials; open PRs/MRs on the Git host yourself. The choice only affects your machine. A self-hosted GitLab with `--provider gitlab` still needs `GITLAB_URL` and `GITLAB_TOKEN`.
 
 ## Generic Git provider (self-hosted and private repos)
 
@@ -289,9 +294,112 @@ Codeup repo paths are multi-level (organization → optional nested groups → r
 
 Codeup sets no default email domain and uses the user's global git configuration.
 
+## Phabricator provider (Phorge)
+
+Phabricator and Phorge host the team repo in Diffusion and review changes in Differential.
+Git clones and pushes with your own SSH key or Git credential helper, as the generic `git` provider does.
+TeamAI opens and updates revisions through Conduit, Phabricator's API, and needs no other CLI.
+
+### Authentication
+
+Run `arc install-certificate` once for your instance:
+
+```bash
+arc install-certificate https://phabricator.example.com
+```
+
+It writes a Conduit API token into `~/.arcrc` (`%APPDATA%\.arcrc` on Windows), and TeamAI reads the token from there.
+Without `arc`, or in CI, set the instance and a token from Settings > Conduit API Tokens:
+
+```bash
+export PHABRICATOR_URL=https://phabricator.example.com
+export PHABRICATOR_TOKEN=api-xxxxxxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+`PHABRICATOR_TOKEN` takes precedence over `~/.arcrc` for the `PHABRICATOR_URL` instance only.
+TeamAI never sends it to another host, and ignores it when `PHABRICATOR_URL` is not set.
+`teamai doctor` checks that the token works.
+
+### Repository URLs and detection
+
+Use a Diffusion clone URL, over SSH or HTTPS, or over plain HTTP where the instance is served that way:
+
+```bash
+teamai init ssh://git@phabricator.example.com/source/team-ai.git
+teamai init https://phabricator.example.com/diffusion/TEAM/team-ai.git
+```
+
+The path is `/source/<name>.git`, `/diffusion/<CALLSIGN>/<name>.git` or `/diffusion/<id>/<name>.git`.
+A callsign is uppercase letters only.
+A URL that embeds credentials is refused; use an SSH key or a Git credential helper.
+
+A URL is detected as `phabricator` when its path is a Diffusion path and its host is a host in `~/.arcrc`, the host of `PHABRICATOR_URL`, or one listed in `TEAMAI_PHABRICATOR_HOST` (comma separated).
+`teamai init` also asks an unknown host with a Diffusion path, over HTTPS and without a token, whether it answers as Phabricator.
+`--provider phabricator` skips detection.
+
+When the SSH host differs from the web host, as in `ssh://git@vcs.example.com/source/team-ai.git` for `https://phabricator.example.com`, list the SSH host:
+
+```bash
+export TEAMAI_PHABRICATOR_HOST=vcs.example.com
+```
+
+TeamAI then reaches that host's instance at `PHABRICATOR_URL` when it is set, else at the only instance in `~/.arcrc`.
+With several instances in `~/.arcrc`, also set `PHABRICATOR_URL=https://phabricator.example.com`.
+The token in `~/.arcrc` for that instance still applies.
+
+TeamAI does not create the repository.
+Create it in Diffusion first; when it is missing, `teamai init` prints the link to Diffusion's form and stops.
+
+### Push and review
+
+`teamai push` opens one Differential revision for each push branch, with the `teamai.yaml` reviewers added to it.
+A reviewer is a Phabricator username, or a project as `#<slug>`.
+Quote a project in YAML, because `#` starts a comment there:
+
+```yaml
+provider: phabricator
+reviewers:
+  - alice
+  - "#agent-resources"
+```
+
+A reviewer Phabricator does not know is skipped with a warning.
+The member who pushes is left out of their own revision's reviewers, because Phabricator refuses an author as a reviewer.
+When you push a resource again while its revision is open, TeamAI adds a commit to the same branch and updates the revision with a new diff.
+It never rewrites the branch.
+
+### Landing
+
+TeamAI never lands a revision.
+Once the revision is accepted, a reviewer lands it with arc:
+
+```bash
+arc patch D123
+arc land
+```
+
+`arc land` closes the revision.
+
+### What to expect
+
+- Phabricator's dangerous change protection refuses a push that rewrites or deletes a branch.
+  That is why TeamAI adds commits instead of force-pushing.
+  It also means TeamAI's push branches stay on the server after landing, until an administrator removes them.
+- A workflow run deletes its branches on origin once it succeeds, and `teamai doctor --fix` removes what runs left ([The branches a run leaves](workflow.md#the-branches-a-run-leaves)).
+  On a Phabricator repository, these deletions, and any workflow step that rewrites a branch, need dangerous changes allowed for that repository.
+  Without that, the branches stay, the run warns, and each later `teamai doctor --fix` tries again.
+- Each binary file is uploaded in one request, and Phabricator stores at most 8 MB from one request.
+  A larger binary file cannot be uploaded, and the revision is not opened or updated.
+- Looking up a branch's revisions reads at most 1,000 revisions of the repository.
+  In a repository with more, the lookup fails instead of answering from part of the list.
+
+### Default email domain
+
+The Phabricator provider sets no default email domain and uses the user's global git configuration.
+
 ## Setting the provider in `teamai.yaml`
 
-Besides URL auto-detection, the team repo's `teamai.yaml` can name the provider explicitly with `provider: github`, `provider: tgit`, `provider: cnb`, `provider: gitlab`, `provider: gitcode`, `provider: codeup` or `provider: git`. A typical `teamai.yaml`:
+Besides URL auto-detection, the team repo's `teamai.yaml` can name the provider explicitly with `provider: github`, `provider: tgit`, `provider: cnb`, `provider: gitlab`, `provider: gitcode`, `provider: codeup`, `provider: phabricator` or `provider: git`. A typical `teamai.yaml`:
 
 ```yaml
 team: my-team
