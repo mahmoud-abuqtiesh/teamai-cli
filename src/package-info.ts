@@ -69,3 +69,14 @@ export function getCurrentVersion(): string {
 export function getCurrentPackageName(): string {
   return loadPackageJson().name;
 }
+
+/**
+ * Whether a registry teamai checks publishes `pkgName`. A fork renamed in its
+ * package.json is on none of them, and asking public npm for that name would
+ * install whoever registers it first, so such a build never updates itself
+ * and is never told to install itself by name, unless `TEAMAI_NPM_REGISTRY`
+ * names a registry that publishes it.
+ */
+export function isPublishedPackage(pkgName: string): boolean {
+  return Boolean(process.env.TEAMAI_NPM_REGISTRY?.trim()) || pkgName === 'teamai-cli' || pkgName.startsWith('@tencent/');
+}

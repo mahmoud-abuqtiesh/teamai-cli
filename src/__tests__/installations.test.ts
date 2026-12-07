@@ -235,6 +235,30 @@ describe('selectOtherInstallation', () => {
 });
 
 describe('installationNotes', () => {
+  /** A Volta copy of `name`: the remedy names that copy's package, not the running one's. */
+  function voltaCopy(name: string): InstallationRecord {
+    const record = { ...npmCopy(path.join(home, '.volta', 'tools', 'image', 'packages', name), '0.27.0'), method: 'volta' as const };
+
+    fs.writeFileSync(path.join(path.dirname(path.dirname(record.entry)), 'package.json'), JSON.stringify({ name, version: '0.27.0' }));
+
+    return record;
+  }
+
+  it('tells a Volta copy of a published package to install it by its own name', () => {
+    writeInventory([voltaCopy('teamai-cli')]);
+
+    expect(installationNotes()).toEqual([expect.stringContaining('upgrade it with "volta install teamai-cli@latest"')]);
+  });
+
+  it('never tells a Volta copy of an unpublished package to install that name from a registry', () => {
+    writeInventory([voltaCopy('@fork/teamai-cli')]);
+
+    const [note] = installationNotes();
+
+    expect(note).not.toContain('volta install');
+    expect(note).toContain('@fork/teamai-cli is not published to a registry teamai checks');
+  });
+
   it('names the manual remedy for each unsupported method', () => {
     writeInventory([
       npmCopy(path.join(home, 'a'), '0.28.0'),
@@ -244,7 +268,7 @@ describe('installationNotes', () => {
 
     const notes = installationNotes();
 
-    expect(notes.some((note) => note.includes(`volta install ${PKG}@latest`))).toBe(true);
+    expect(notes.some((note) => note.includes('volta install'))).toBe(PKG === 'teamai-cli');
     expect(notes.some((note) => note.includes('local checkout'))).toBe(true);
     expect(notes.some((note) => note.includes('npm prefix'))).toBe(true);
   });

@@ -4,7 +4,7 @@ import { readRegularFileSync } from '@teamai/shared/regular-file';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
-import { getCurrentPackageName, getCurrentVersion } from './package-info.js';
+import { getCurrentPackageName, getCurrentVersion, isPublishedPackage } from './package-info.js';
 import { isVoltaPackageImage, prefixFromEntryPath } from './install-prefix.js';
 import { compareVersions } from './version.js';
 import { getTeamaiHomeDir } from './types.js';
@@ -199,13 +199,37 @@ export function selectOtherInstallation(latest: string, runningEntry: string): I
 }
 
 export function readInstalledVersion(pkgDir: string): string | null {
-  try {
-    const parsed = z.object({ version: z.string() }).safeParse(JSON.parse(readRegularFileSync(path.join(pkgDir, 'package.json'), 'utf-8')));
+  return readInstalledField(pkgDir, 'version');
+}
 
-    return parsed.success ? parsed.data.version : null;
+/** Each field reads on its own, so a bad `name` does not hide a good `version`. */
+const InstalledManifestSchema = z.object({
+  name: z.string().optional().catch(undefined),
+  version: z.string().optional().catch(undefined),
+});
+
+/** One string field of the package.json in `pkgDir`, or null when it cannot be read. */
+function readInstalledField(pkgDir: string, field: 'name' | 'version'): string | null {
+  try {
+    const parsed = InstalledManifestSchema.safeParse(JSON.parse(readRegularFileSync(path.join(pkgDir, 'package.json'), 'utf-8')));
+
+    return parsed.success ? parsed.data[field] ?? null : null;
   } catch {
     return null;
   }
+}
+
+/**
+ * The Volta remedy for one copy, named by that copy's own package. A package no
+ * registry teamai checks publishes gets no `volta install <name>` line: Volta
+ * would fetch that name from public npm, where anyone can register it.
+ */
+function voltaRemedy(pkgDir: string): string {
+  const name = readInstalledField(pkgDir, 'name') ?? getCurrentPackageName();
+
+  return isPublishedPackage(name)
+    ? `upgrade it with "volta install ${name}@latest"`
+    : `${name} is not published to a registry teamai checks, so reinstall it from a newer build the way you installed it`;
 }
 
 /** Record what an update of this copy did, without losing its registration. */
@@ -250,7 +274,7 @@ export function installationNotes(): string[] {
       case 'npm-global':
         return `TeamAI installation: ${where}.${record.prefix ? ` npm prefix ${record.prefix}.` : ''}`;
       case 'volta':
-        return `TeamAI installation: ${where} is managed by Volta; upgrade it with "volta install ${getCurrentPackageName()}@latest".`;
+        return `TeamAI installation: ${where} is managed by Volta; ${voltaRemedy(packageDirFromEntry(record.entry))}.`;
       case 'vendored':
         return `TeamAI installation: ${where} is a vendored copy; update it manually.`;
       case 'local':

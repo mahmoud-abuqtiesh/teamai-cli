@@ -22,7 +22,7 @@ import { askConfirmation, isInteractive } from './utils/prompt.js';
 // so both this module and the provider registry can read package metadata
 // without pulling in update.ts' dependency graph. They are re-exported here
 // for backwards compatibility with existing callers of `./update.js`.
-import { getCurrentVersion, getCurrentPackageName } from './package-info.js';
+import { getCurrentVersion, getCurrentPackageName, isPublishedPackage } from './package-info.js';
 import { isVoltaPackageImage, prefixFromEntryPath } from './install-prefix.js';
 import { compareVersions } from './version.js';
 import {
@@ -69,16 +69,6 @@ export function resolveRegistryForPackage(pkgName: string): string {
   if (pkgName.startsWith('@tencent/')) return TNPM_REGISTRY;
 
   return PUBLIC_REGISTRY;
-}
-
-/**
- * Whether a registry teamai checks publishes `pkgName`. A fork renamed in its
- * package.json is on none of them, and asking public npm for that name would
- * install whoever registers it first, so such a build never updates itself
- * unless `TEAMAI_NPM_REGISTRY` names a registry that publishes it.
- */
-export function isPublishedPackage(pkgName: string): boolean {
-  return Boolean(process.env.TEAMAI_NPM_REGISTRY?.trim()) || pkgName === 'teamai-cli' || pkgName.startsWith('@tencent/');
 }
 
 function unpublishedMessage(): string {
