@@ -8,6 +8,8 @@ on:
 jobs:
   publish-npm:
     name: Publish to public npm
+    # Forks release by hand; a tag pushed to one must not publish to npm.
+    if: github.repository == 'Tencent/teamai-cli'
     runs-on: ubuntu-latest
     permissions:
       contents: write
