@@ -71,6 +71,21 @@ export function resolveRegistryForPackage(pkgName: string): string {
   return PUBLIC_REGISTRY;
 }
 
+/**
+ * Whether a registry teamai checks publishes `pkgName`. A fork renamed in its
+ * package.json is on none of them, and asking public npm for that name would
+ * install whoever registers it first, so such a build never updates itself
+ * unless `TEAMAI_NPM_REGISTRY` names a registry that publishes it.
+ */
+export function isPublishedPackage(pkgName: string): boolean {
+  return Boolean(process.env.TEAMAI_NPM_REGISTRY?.trim()) || pkgName === 'teamai-cli' || pkgName.startsWith('@tencent/');
+}
+
+function unpublishedMessage(): string {
+  return `${getCurrentPackageName()} is not published to a registry teamai checks, so it does not update itself. ` +
+    'Install a newer build the way you installed this one, or set TEAMAI_NPM_REGISTRY to a registry that publishes it.';
+}
+
 const KilledErrorSchema = z.object({ killed: z.literal(true) });
 
 /**
@@ -1022,9 +1037,11 @@ export interface CheckResult {
   latest: string;
   /**
    * Where the answer came from: the registry, the cache within TTL, the cache
-   * because the registry could not be reached (`last-check`), or nowhere.
+   * because the registry could not be reached (`last-check`), or nowhere,
+   * either because nothing answered or because no registry teamai checks
+   * publishes this build (`unpublished`).
    */
-  source: 'registry' | 'cache' | 'last-check' | 'unknown';
+  source: 'registry' | 'cache' | 'last-check' | 'unknown' | 'unpublished';
 }
 
 /**
@@ -1033,8 +1050,12 @@ export interface CheckResult {
  * cannot reach the registry falls back to a cached result within TTL.
  */
 export async function checkForUpdate(options?: { force?: boolean; dryRun?: boolean }): Promise<CheckResult> {
-  const state = await loadState();
   const current = getCurrentVersion();
+
+  // Before the cache: a version cached by another build names a release this one cannot install.
+  if (!isPublishedPackage(getCurrentPackageName())) return { available: false, current, latest: current, source: 'unpublished' };
+
+  const state = await loadState();
 
   const cached = (source: 'cache' | 'last-check'): CheckResult => {
     const latest = state.availableUpdate ?? current;
@@ -1081,6 +1102,7 @@ function registryUnreachableMessage(result: CheckResult): string | null {
   switch (result.source) {
     case 'registry':
     case 'cache':
+    case 'unpublished':
       return null;
     case 'last-check':
       return result.available
@@ -1228,6 +1250,14 @@ function reportUnsupportedUpdate(message: string, automatic: boolean): void {
  */
 export async function doUpdate(runningScope: LocalConfig | null, options?: { force?: boolean; automatic?: boolean }): Promise<UpdateOutcome> {
   const result = await checkForUpdate(options);
+
+  // Also keeps the other registered copies below from being moved to this build's name.
+  if (result.source === 'unpublished') {
+    reportUnsupportedUpdate(`Self-update skipped: ${unpublishedMessage()}`, options?.automatic === true);
+
+    return 'skipped';
+  }
+
   const unreachable = registryUnreachableMessage(result);
 
   if (unreachable) log.warn(unreachable);
@@ -1560,7 +1590,9 @@ export async function update(options: UpdateOptions): Promise<void> {
     const result = await checkForUpdate({ force: true, dryRun: options.dryRun });
     const unreachable = registryUnreachableMessage(result);
 
-    if (unreachable) {
+    if (result.source === 'unpublished') {
+      log.info(unpublishedMessage());
+    } else if (unreachable) {
       log.warn(unreachable);
     } else if (result.available) {
       log.info(`Update available: v${result.current} → v${result.latest}. Run "teamai update" to upgrade.`);

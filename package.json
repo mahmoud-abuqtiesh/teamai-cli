@@ -1,6 +1,6 @@
 {
-  "name": "teamai-cli",
-  "version": "0.22.0",
+  "name": "@mahmoud-abuqtiesh/teamai-cli",
+  "version": "0.30.0-phabricator.1",
   "description": "TeamAI — Make Every Team AI Native (skill sync + shared knowledge base, powered by Git)",
   "type": "module",
   "bin": {
@@ -54,11 +54,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Tencent/teamai-cli.git"
+    "url": "git+https://github.com/mahmoud-abuqtiesh/teamai-cli.git"
   },
-  "homepage": "https://github.com/Tencent/teamai-cli#readme",
+  "homepage": "https://github.com/mahmoud-abuqtiesh/teamai-cli#readme",
   "bugs": {
-    "url": "https://github.com/Tencent/teamai-cli/issues"
+    "url": "https://github.com/mahmoud-abuqtiesh/teamai-cli/issues"
   },
   "keywords": [
     "ai",

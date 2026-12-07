@@ -99,6 +99,13 @@ vi.mock('../installations.js', async (importOriginal) => ({
   setInstallationUpdate: mockSetInstallationUpdate,
 }));
 
+// The suite runs as the published package; the renamed-build tests switch the name.
+const packageName = vi.hoisted(() => ({ current: 'teamai-cli' }));
+vi.mock('../package-info.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../package-info.js')>()),
+  getCurrentPackageName: () => packageName.current,
+}));
+
 let readlineAnswer = 'n';
 vi.mock('../utils/prompt.js', () => ({
   // Mirror the real predicate's TTY leg so tests that force `isTTY` keep
@@ -1874,3 +1881,40 @@ describe('install that dies after moving the package aside', () => {
   });
 });
 
+describe('a renamed build that no registry teamai checks publishes', () => {
+  const fresh = () => mockedLoadState.mockResolvedValue({ ...defaultState, lastUpdateCheck: new Date().toISOString(), availableUpdate: '99.0.0' });
+
+  beforeEach(() => {
+    packageName.current = '@fork/teamai-cli';
+  });
+
+  afterEach(() => {
+    packageName.current = 'teamai-cli';
+    vi.unstubAllEnvs();
+  });
+
+  it('asks no registry and ignores a newer version another build cached', async () => {
+    fresh();
+
+    expect(await checkForUpdate({ force: true })).toEqual({ available: false, current: getCurrentVersion(), latest: getCurrentVersion(), source: 'unpublished' });
+    expect(mockedExecSync).not.toHaveBeenCalled();
+  });
+
+  it('installs nothing into this copy or another registered one, and says why', async () => {
+    fresh();
+    mockedLoadLocalConfig.mockResolvedValue({ ...workspaceConfig(), updatePolicy: 'auto', updateOtherInstallations: true });
+    mockSelectOtherInstallation.mockReturnValue({ id: 'other', entry: '/other/lib/node_modules/teamai-cli/dist/index.js', method: 'npm-global', prefix: '/other' });
+
+    expect(await doUpdate(null, { force: true })).toBe('skipped');
+    expect(mockedExecSync).not.toHaveBeenCalled();
+    expect(mockedLog.warn).toHaveBeenCalledWith(expect.stringContaining('@fork/teamai-cli is not published to a registry teamai checks'));
+  });
+
+  it('checks the registry TEAMAI_NPM_REGISTRY names', async () => {
+    vi.stubEnv('TEAMAI_NPM_REGISTRY', 'https://npm.example.test');
+    mockedExecSync.mockResolvedValue({ stdout: '99.0.0\n', stderr: '' });
+
+    expect(await checkForUpdate({ force: true, dryRun: true })).toMatchObject({ available: true, latest: '99.0.0', source: 'registry' });
+    expect(mockedExecSync).toHaveBeenCalledWith(expect.any(String), expect.arrayContaining(['view', '@fork/teamai-cli', '--registry=https://npm.example.test']), expect.anything());
+  });
+});

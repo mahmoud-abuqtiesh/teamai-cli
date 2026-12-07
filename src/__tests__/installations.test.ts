@@ -13,6 +13,10 @@ import {
   setInstallationUpdate,
   type InstallationRecord,
 } from '../installations.js';
+import { getCurrentPackageName } from '../package-info.js';
+
+/** npm installs a copy under its package name, which a fork changes. */
+const PKG = getCurrentPackageName();
 
 let home: string;
 let previousHome: string | undefined;
@@ -27,11 +31,11 @@ function writeInventory(records: InstallationRecord[]): void {
 }
 
 function npmCopy(prefix: string, version: string, seen = '2026-11-09T00:00:00.000Z'): InstallationRecord {
-  const pkgDir = path.join(prefix, 'lib', 'node_modules', 'teamai-cli');
+  const pkgDir = path.join(prefix, 'lib', 'node_modules', PKG);
   const entry = path.join(pkgDir, 'dist', 'installations.js');
 
   fs.mkdirSync(path.dirname(entry), { recursive: true });
-  fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: 'teamai-cli', version }));
+  fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: PKG, version }));
 
   return {
     id: `${version}-${prefix}`,
@@ -82,7 +86,7 @@ describe('describeInstallation', () => {
       'teamai-cli',
       'lib',
       'node_modules',
-      'teamai-cli',
+      PKG,
       'dist',
       'installations.js',
     );
@@ -184,7 +188,7 @@ describe('readInstallations', () => {
 });
 
 describe('selectOtherInstallation', () => {
-  const running = (): string => path.join(home, 'running', 'lib', 'node_modules', 'teamai-cli', 'dist', 'installations.js');
+  const running = (): string => path.join(home, 'running', 'lib', 'node_modules', PKG, 'dist', 'installations.js');
 
   it('chooses the most recently seen outdated npm-global copy', () => {
     const older = npmCopy(path.join(home, 'a'), '0.27.0', '2026-11-09T08:00:00.000Z');
@@ -240,7 +244,7 @@ describe('installationNotes', () => {
 
     const notes = installationNotes();
 
-    expect(notes.some((note) => note.includes('volta install teamai-cli@latest'))).toBe(true);
+    expect(notes.some((note) => note.includes(`volta install ${PKG}@latest`))).toBe(true);
     expect(notes.some((note) => note.includes('local checkout'))).toBe(true);
     expect(notes.some((note) => note.includes('npm prefix'))).toBe(true);
   });
