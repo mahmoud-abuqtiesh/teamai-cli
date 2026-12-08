@@ -350,9 +350,12 @@ TeamAI 会通过 `PHABRICATOR_URL`（如已设置）访问该 host 的实例，�
 `~/.arcrc` 中有多个实例时，还要设置 `PHABRICATOR_URL=https://phabricator.example.com`。
 `~/.arcrc` 中该实例的 token 仍然适用。
 
-`teamai push` 发送变更前，会检查克隆的 origin 是否为它找到的仓库在 Diffusion 中列出的某个克隆 URI。
-两者不一致时（例如 SSH host 解析到了另一个实例，或 `teamai.yaml` 的 `repo:` 指向的仓库与 origin 不同），推送分支仍留在 origin 上，但不会创建或更新 revision，也不会上传任何内容。
-origin 与克隆 URI 按 host、端口和路径比较，因此请使用 Diffusion 显示的 URL 克隆，不要通过 `~/.ssh/config` 别名克隆。
+Diffusion 必须列出成员克隆所用的 SSH URL：将 `diffusion.ssh-host`（以及 `diffusion.ssh-port`）设为该 host，或把该 URL 添加为可读的自定义 URI。
+
+`teamai push` 发送变更前，会检查 git 拉取 origin 所用的 URL 是否为它找到的仓库所服务的克隆 URI（未禁用且可读）。
+不是时（例如 SSH host 解析到了另一个实例，或 `teamai.yaml` 的 `repo:` 指向的仓库与 origin 不同），推送分支仍留在 origin 上，但不会创建或更新 revision，也不会上传任何内容。
+URL 的比较方式与 Phorge 相同：按协议族、host、端口和路径比较，忽略用户名、`.git`，以及 `/diffusion/<CALLSIGN>` 或 `/diffusion/<id>` 之后的名称。
+`insteadOf` 改写会生效，ssh 的 host 和端口按 `ssh -G` 从 `~/.ssh/config` 解析的结果取值；`GIT_SSH_COMMAND` 中的 `-F` 或 `-p` 不会被考虑。
 
 TeamAI 不创建仓库。
 请先在 Diffusion 中创建；仓库不存在时，`teamai init` 会打印 Diffusion 创建表单的链接并停止。

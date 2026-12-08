@@ -347,9 +347,12 @@ TeamAI then reaches that host's instance at `PHABRICATOR_URL` when it is set, el
 With several instances in `~/.arcrc`, also set `PHABRICATOR_URL=https://phabricator.example.com`.
 The token in `~/.arcrc` for that instance still applies.
 
-Before `teamai push` sends a change, it checks that the clone's origin is one of the clone URIs Diffusion lists for the repository it found.
-When they differ, as when the SSH host resolves to another instance or `teamai.yaml`'s `repo:` names another repository than origin, the push branch stays on origin but no revision is opened or updated, and nothing is uploaded.
-Origin and the clone URIs are compared by host, port and path, so clone from the URL Diffusion shows rather than through a `~/.ssh/config` alias.
+Diffusion must list the SSH URL members clone from: set `diffusion.ssh-host` (and `diffusion.ssh-port`) to that host, or add the URL as a custom URI that reads.
+
+Before `teamai push` sends a change, it checks that the URL git fetches origin from is a clone URI the repository it found serves (not disabled, and readable).
+When it is not, as when the SSH host resolves to another instance or `teamai.yaml`'s `repo:` names another repository than origin, the push branch stays on origin but no revision is opened or updated, and nothing is uploaded.
+The URLs are compared as Phorge compares them: by scheme family, host, port and path, without the user, `.git`, or a name after `/diffusion/<CALLSIGN>` or `/diffusion/<id>`.
+`insteadOf` rewrites apply, and an ssh host and port are taken as `ssh -G` resolves them from `~/.ssh/config`; a `-F` or `-p` in `GIT_SSH_COMMAND` is not.
 
 TeamAI does not create the repository.
 Create it in Diffusion first; when it is missing, `teamai init` prints the link to Diffusion's form and stops.

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { log } from '@teamai/shared/log';
 import { endedRequest, mergedAs, type PrCreateOptions, type PullRequestRecord, type PullRequestRef } from '../types.js';
 import { NON_INTERACTIVE_GIT_ENV, withoutGitRepositoryEnv } from '../../utils/git-env.js';
+import { repoIdentity } from '../../utils/git.js';
 import { phabricatorBaseUrlFor } from './config.js';
 import { conduit, conduitTarget, type ConduitTarget } from './conduit.js';
 import { gitAnswer } from '../../workflow/worktree.js';
@@ -91,40 +92,50 @@ interface Repository {
   phid: string;
   /** Clone URIs readers may fetch from, the one Diffusion shows first. */
   cloneUris: string[];
-  /** Every clone URI Diffusion lists for it, as {@link cloneIdentity} names them. */
+  /** The clone URIs it serves (as {@link cloneUris} picks them), as {@link cloneIdentity} names them. */
   identities: string[];
   /** The repository and instance, for messages. */
   where: string;
 }
 
-const DEFAULT_PORTS = new Map([['ssh:', '22'], ['git:', '9418'], ['http:', '80'], ['https:', '443']]);
-
 /**
- * The repository a clone URL names, as `host:port/path`: without its user or credentials, with the scheme's default
- * port, and without `.git` or a trailing slash. Undefined for a local path or a URL git would not reach over a network.
- * ponytail: compares URLs as written; a clone through a `~/.ssh/config` alias needs `ssh -G` resolution here.
+ * The repository a clone URL names, compared as Phorge's own URI index compares them: {@link repoIdentity} (scheme
+ * family, lowercased host, a port other than the default, the path without `.git`), with `/diffusion/<CALLSIGN|id>/...`
+ * cut to `/diffusion/<CALLSIGN|id>`, since Diffusion serves any name after the identifier. Undefined for a local path,
+ * a `file://` URL, or anything else git would not reach over the network.
  */
 export function cloneIdentity(url: string): string | undefined {
-  const scp = url.includes('://') ? null : /^[^@\s/]+@([^:\s/]+):(.+)$/.exec(url.trim());
-  let host: string;
-  let port: string | undefined;
-  let pathname: string;
+  const identity = repoIdentity(url);
 
-  if (scp) {
-    [host, port, pathname] = [scp[1] ?? '', '22', `/${scp[2] ?? ''}`];
-  } else {
-    try {
-      const parsed = new URL(url.trim());
+  if (!/^(?:ssh|https?|git):\/\/[^/]+\//.test(identity)) return undefined;
 
-      [host, port, pathname] = [parsed.hostname, parsed.port || DEFAULT_PORTS.get(parsed.protocol), parsed.pathname];
-    } catch {
-      return undefined;
-    }
-  }
+  return identity.replace(/^([^:]+:\/\/[^/]+\/diffusion\/(?:[A-Z]+|\d+))\/.*$/, '$1');
+}
 
-  if (!host || !port) return undefined;
+/** A host name `ssh -G` may be given: OpenSSH expands it into `Match exec` commands of the user's ssh config. */
+const PLAIN_HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i;
 
-  return `${host.toLowerCase()}:${port}${pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '').replace(/\.git$/, '')}`;
+/**
+ * {@link cloneIdentity} of an origin, with an ssh host and port as ssh resolves them (`HostName`, `Port` and aliases in
+ * `~/.ssh/config`), so a clone through an alias names the host Diffusion lists. `ssh -G` reads config only, no network.
+ * ponytail: ignores a `-F` or `-p` in GIT_SSH_COMMAND or core.sshCommand; parse those if members clone that way.
+ */
+async function originIdentity(url: string, signal: AbortSignal): Promise<string | undefined> {
+  const identity = cloneIdentity(url);
+  const ssh = identity ? /^ssh:\/\/([^/:]+)(?::(\d+))?(\/.*)$/.exec(identity) : null;
+  const [, host = '', port, rest = ''] = ssh ?? [];
+
+  if (!ssh || !PLAIN_HOST.test(host)) return identity;
+
+  const resolved = await new Promise<string>((resolve) => {
+    execFile('ssh', ['-G', ...(port ? ['-p', port] : []), '--', host], { encoding: 'utf-8', signal, windowsHide: true }, (error, stdout) => resolve(error ? '' : stdout));
+  });
+
+  const setting = (name: string) => new RegExp(`^${name} (\\S+)$`, 'm').exec(resolved)?.[1];
+  const hostname = setting('hostname')?.toLowerCase() ?? host;
+  const sshPort = setting('port') ?? port ?? '22';
+
+  return `ssh://${hostname}${sshPort === '22' ? '' : `:${sshPort}`}${rest}`;
 }
 
 /** The clone URIs a Phabricator generates: a network URL or scp form, never a local path or a `-` option. */
@@ -154,7 +165,7 @@ async function findRepository(target: ConduitTarget, diffusion: DiffusionRepo, s
   return {
     phid: repository.phid,
     cloneUris: uris.map((fields) => fields.uri.effective),
-    identities: listed.flatMap((fields) => cloneIdentity(fields.uri.effective) ?? []),
+    identities: uris.flatMap((fields) => cloneIdentity(fields.uri.effective) ?? []),
     where: `repository ${diffusion.value} on ${target.baseUrl}`,
   };
 }
@@ -369,25 +380,27 @@ interface Change {
  * fetching what it lacks, else a temporary one fetched from the first clone URI that answers. Workflow delivery runs
  * outside any checkout, which is the second case.
  *
- * A checkout's origin must be one of the repository's clone URIs: when the team config or a misrouted SSH host named
- * a repository on another instance, its content would otherwise be uploaded there.
+ * A checkout's origin must be a clone URI the repository serves: when the team config or a misrouted SSH host named a
+ * repository on another instance, its content would otherwise be uploaded there. The URL checked is the one the reads
+ * below fetch from (`insteadOf` applied, the first `url` value), not the one the config spells.
  */
 async function withBranchTips<T>(
   { cwd, source, into, repository, signal }: { cwd?: string; source: string; into: string; repository: Repository; signal: AbortSignal },
   read: (repo: string, tips: { head: string; target: string }) => Promise<T>,
 ): Promise<T> {
   const refs = [`refs/heads/${source}`, `refs/heads/${into}`];
-  const origin = cwd ? await runGit(cwd, ['config', '--get', 'remote.origin.url'], signal) : undefined;
 
-  if (cwd && origin?.code === 0) {
-    const named = cloneIdentity(origin.stdout.trim());
+  if (cwd && (await runGit(cwd, ['config', '--get', 'remote.origin.url'], signal)).code === 0) {
+    const fetchUrl = (await gitOutput(cwd, ['ls-remote', '--get-url', 'origin'], signal, 'read the URL of origin')).trim();
+    const named = await originIdentity(fetchUrl, signal);
 
     if (!named || !repository.identities.includes(named)) {
       throw new Error(
-        `This clone's origin (${named ?? 'not a network URL'}) is not a clone URI of ${repository.where} `
-        + `(${repository.identities.join(', ') || 'none listed'}), so nothing was sent there. `
-        + 'Make teamai.yaml\'s repo: name the repository origin pushes to; where the SSH host is not the web host, '
-        + 'set PHABRICATOR_URL to the instance that serves origin.',
+        `This clone's origin (${named ?? 'not a network URL'}) is not a clone URI ${repository.where} serves `
+        + `(${repository.identities.join(', ') || 'none'}), so nothing was sent there. `
+        + 'Make teamai.yaml\'s repo: name the repository origin fetches from. Where the SSH host is not the web host, '
+        + 'PHABRICATOR_URL must be the instance that serves origin, and Diffusion must list origin\'s URL '
+        + '(diffusion.ssh-host and diffusion.ssh-port, or a custom URI).',
       );
     }
 

@@ -16,8 +16,10 @@ const BASE = 'https://phab.example.test';
 const TOKEN = 'test-token';
 const REPO = 'phab.example.test/source/skills';
 const BRANCH = 'teamai/work';
-/** The origin of a checkout in these tests, as Diffusion lists it; git reaches it as a local bare repository. */
+/** The origin of a checkout in these tests, as Diffusion lists it; {@link serveSsh} serves it from a local bare repository. */
 const ORIGIN_URL = 'ssh://git@phab.example.test/source/skills.git';
+/** The same repository name on another instance. */
+const OTHER_URL = 'ssh://git@phab-b.example.test/source/skills.git';
 const OPENED = 1_767_225_600;
 const CLOSED = 1_767_312_000;
 
@@ -246,15 +248,16 @@ interface Params {
 
 type Route = (params: Params) => unknown;
 
+/** A clone URI as `diffusion.repository.search` attaches it: readable and always shown unless `fields` says otherwise. */
+function uri(effective: string, fields: Record<string, unknown> = {}) {
+  return { fields: { uri: { effective }, io: { effective: 'read' }, display: { effective: 'always' }, ...fields } };
+}
+
 /**
  * A small Conduit server on `fetch`: routes on `/api/<method>`, reads `params` from the form as Conduit does, and
  * refuses a call without the token. Diff `12` is what `creatediff` makes, a revision created by `revision.edit` is D50,
  * and the token is user `me`'s.
  */
-function uri(effective: string, display = 'always') {
-  return { fields: { uri: { effective }, io: { effective: 'read' }, display: { effective: display } } };
-}
-
 function phorge({ revisions = [], diffs = [], changes = [], uris = [uri(ORIGIN_URL)], routes = {} }: {
   revisions?: Array<ReturnType<typeof revision>>;
   diffs?: Array<ReturnType<typeof diff>>;
@@ -340,17 +343,37 @@ function commitFiles(repo: string, files: Record<string, string | Buffer>, messa
 }
 
 /**
+ * Serve `ssh://` URLs from the bare repositories under `root/<host><path>`: a stand-in for ssh in GIT_SSH_COMMAND that
+ * runs the git command it is asked for on that directory. The `ssh -G` the origin check runs is still the real one.
+ */
+function serveSsh(root: string): void {
+  const script = path.join(root, 'fake-ssh.sh');
+  fs.writeFileSync(script, [
+    'host=; for arg; do last=$arg; done',
+    'while [ $# -gt 1 ]; do case $1 in -o|-p|-l|-i|-F|-J) shift 2 ;; -*) shift ;; *) host=${host:-${1#*@}}; shift ;; esac; done',
+    'cmd=${last%% *}; dir=$(eval "printf %s ${last#* }")',
+    'exec git "${cmd#git-}" "$FAKE_SSH_ROOT/$host$dir"',
+  ].join('\n'));
+  vi.stubEnv('GIT_SSH_COMMAND', `sh '${script}'`);
+  vi.stubEnv('GIT_SSH_VARIANT', 'ssh');
+  vi.stubEnv('FAKE_SSH_ROOT', root);
+}
+
+/**
  * A bare origin and a checkout of it: `base` on main, `branch` on top of it in BRANCH, both pushed, and then main
- * moved on from another clone, so the merge base is not main's tip and the checkout lacks that tip.
+ * moved on from another clone, so the merge base is not main's tip and the checkout lacks that tip. The checkout's
+ * origin is `originUrl`, served over the fake ssh.
  */
 function branchRepos(base: Record<string, string | Buffer>, branch: Record<string, string | Buffer>, originUrl = ORIGIN_URL) {
   const root = tempDir('teamai-phab-git-');
-  const origin = path.join(root, 'origin.git');
+  const served = new URL(originUrl);
+  const origin = path.join(root, served.hostname, served.pathname);
   const work = path.join(root, 'work');
   const other = path.join(root, 'other');
+  serveSsh(root);
+  fs.mkdirSync(path.dirname(origin), { recursive: true });
   git(root, 'init', '--bare', '--quiet', '-b', 'main', origin);
   git(root, 'init', '--quiet', '-b', 'main', work);
-  git(work, 'config', `url.file://${origin}.insteadOf`, originUrl);
   git(work, 'remote', 'add', 'origin', originUrl);
   const mergeBase = commitFiles(work, base, 'base');
   git(work, 'push', '--quiet', 'origin', 'main');
@@ -418,28 +441,61 @@ describe('Phabricator revisions', () => {
     expect(commits[head]?.parents).toEqual([mergeBase]);
   });
 
-  it('names a clone URL by host, port and path, whatever its user, scheme spelling or .git', () => {
-    const same = 'phab.example.test:22/source/skills';
+  it('names a clone URL as Phorge does: scheme family, host, port and path, and no name after a Diffusion identifier', () => {
+    for (const url of [ORIGIN_URL, 'ssh://vcs@PHAB.example.test:22/source/skills/', 'git@phab.example.test:source/skills.git', 'git+ssh://git@phab.example.test/source/skills.GIT']) {
+      expect(cloneIdentity(url)).toBe('ssh://phab.example.test/source/skills');
+    }
 
-    expect(cloneIdentity('ssh://git@phab.example.test/source/skills.git')).toBe(same);
-    expect(cloneIdentity('ssh://vcs@PHAB.example.test:22/source/skills/')).toBe(same);
-    expect(cloneIdentity('git@phab.example.test:source/skills.git')).toBe(same);
-    expect(cloneIdentity('https://user:secret@phab.example.test/source/skills.git')).toBe('phab.example.test:443/source/skills');
-    expect(cloneIdentity('ssh://git@vcs.example.test:2222/diffusion/2/skills.git')).toBe('vcs.example.test:2222/diffusion/2/skills');
-    expect(cloneIdentity('/srv/repos/skills.git')).toBeUndefined();
-    expect(cloneIdentity('file:///srv/repos/skills.git')).toBeUndefined();
+    expect(cloneIdentity('https://user:secret@phab.example.test/source/skills.git')).toBe('https://phab.example.test/source/skills');
+    expect(cloneIdentity('ssh://git@vcs.example.test:2222/diffusion/2/skills.git')).toBe('ssh://vcs.example.test:2222/diffusion/2');
+    expect(cloneIdentity('https://phab.example.test/diffusion/SKL/renamed.git')).toBe('https://phab.example.test/diffusion/SKL');
+    for (const url of ['/srv/repos/skills.git', 'file:///srv/repos/skills.git', 'origin']) expect(cloneIdentity(url)).toBeUndefined();
   });
 
-  it('sends nothing when the repository it found is not the clone origin pushes to', async () => {
-    // teamai.yaml names phab.example.test, but the checkout's origin is a same-named repository on another instance.
-    const { work } = branchRepos({ 'README.md': 'shared\n' }, { 'review.md': '# Review\n' }, 'ssh://git@vcs.elsewhere.test:2222/source/skills.git');
-    const server = phorge({ changes: [textChange], uris: [uri(ORIGIN_URL), uri('https://phab.example.test/source/skills.git')] });
+  it('opens a revision for an origin that names the repository by its callsign alone', async () => {
+    const { work } = branchRepos({ 'README.md': 'shared\n' }, { 'review.md': '# Review\n' }, 'ssh://git@phab.example.test/diffusion/SKL');
+    phorge({ changes: [textChange], uris: [uri('ssh://git@phab.example.test/diffusion/SKL/skills.git')] });
 
-    await expect(provider.createPullRequest(prOptions(work))).rejects.toThrow(
-      /origin \(vcs\.elsewhere\.test:2222\/source\/skills\) is not a clone URI of repository skills on https:\/\/phab\.example\.test .*nothing was sent/,
-    );
+    await expect(provider.createPullRequest(prOptions(work))).resolves.toBe(`${BASE}/D50`);
+  });
 
-    expect(server.steps().filter((step) => ['differential.createrawdiff', 'file.upload', 'differential.creatediff', 'differential.revision.edit'].includes(step ?? ''))).toEqual([]);
+  describe('sends nothing when origin is not a clone URI the repository it found serves', () => {
+    const uploads = new Set(['differential.createrawdiff', 'file.upload', 'differential.creatediff', 'differential.revision.edit', 'differential.setdiffproperty']);
+
+    async function expectRefused(work: string, uris = [uri(ORIGIN_URL)]): Promise<void> {
+      const server = phorge({ changes: [textChange], uris });
+
+      await expect(provider.createPullRequest(prOptions(work))).rejects.toThrow(/^This clone's origin \(ssh:\/\/phab-b\.example\.test\/source\/skills\) is not a clone URI repository skills on https:\/\/phab\.example\.test serves \(ssh:\/\/phab\.example\.test\/source\/skills\), so nothing was sent there/);
+      expect(server.calls.filter((call) => uploads.has(call.method))).toEqual([]);
+    }
+
+    function otherInstanceClone() {
+      return branchRepos({ 'README.md': 'shared\n' }, { 'secret.md': 'only on the other instance\n' }, OTHER_URL).work;
+    }
+
+    it('when teamai.yaml names a same-named repository on another instance', async () => {
+      await expectRefused(otherInstanceClone());
+    });
+
+    it('when insteadOf sends the URL origin spells to another instance', async () => {
+      const work = otherInstanceClone();
+      git(work, 'remote', 'set-url', 'origin', ORIGIN_URL);
+      git(work, 'config', `url.${OTHER_URL}.insteadOf`, ORIGIN_URL);
+      await expectRefused(work);
+    });
+
+    it('when origin has several urls and git reads the first, from another instance', async () => {
+      const work = otherInstanceClone();
+      git(work, 'config', '--add', 'remote.origin.url', ORIGIN_URL);
+      git(work, 'config', 'remote.origin.pushurl', OTHER_URL);
+      await expectRefused(work);
+    });
+
+    it('when the repository lists the other instance only as a URI it does not serve', async () => {
+      for (const fields of [{ disabled: true }, { io: { effective: 'none' } }, { io: { effective: 'observe' } }]) {
+        await expectRefused(otherInstanceClone(), [uri(ORIGIN_URL), uri(OTHER_URL, fields)]);
+      }
+    });
   });
 
   it('gives an open revision already at the branch tip no new diff', async () => {
@@ -511,11 +567,11 @@ describe('Phabricator revisions', () => {
     const server = phorge({
       changes: [binaryChange, filledChange, latin1Change, gitlinkChange],
       uris: [
-        uri('https://phab.example.test/source/skills.git', 'default'),
-        uri('ssh://git@phab.example.test/source/skills.git', 'always'),
+        uri('https://phab.example.test/source/skills.git', { display: { effective: 'default' } }),
+        uri('ssh://git@phab.example.test/source/skills.git'),
         // What only a hostile server answers: an option, and a path on this machine.
-        uri(`--upload-pack=touch ${pwned}; false`, 'always'),
-        uri(decoy, 'always'),
+        uri(`--upload-pack=touch ${pwned}; false`),
+        uri(decoy),
       ],
     });
 
