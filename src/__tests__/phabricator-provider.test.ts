@@ -8,6 +8,7 @@ import { parsePhabricatorExistingRemote, parsePhabricatorRepoInput, parseRepoRef
 import { configuredPhabricatorHosts, defaultPhabricatorBaseUrl, phabricatorBaseUrlFor, phabricatorWebHostFor } from '../providers/phabricator/config.js';
 import { conduit, conduitTarget } from '../providers/phabricator/conduit.js';
 import { PhabricatorProvider } from '../providers/phabricator/index.js';
+import { cloneIdentity } from '../providers/phabricator/revisions.js';
 import { cloneTargetOf, getProviderFromUrl, providerForRemote } from '../providers/registry.js';
 import type { PrCreateOptions, PullRequestRef } from '../providers/types.js';
 
@@ -15,6 +16,8 @@ const BASE = 'https://phab.example.test';
 const TOKEN = 'test-token';
 const REPO = 'phab.example.test/source/skills';
 const BRANCH = 'teamai/work';
+/** The origin of a checkout in these tests, as Diffusion lists it; git reaches it as a local bare repository. */
+const ORIGIN_URL = 'ssh://git@phab.example.test/source/skills.git';
 const OPENED = 1_767_225_600;
 const CLOSED = 1_767_312_000;
 
@@ -248,7 +251,11 @@ type Route = (params: Params) => unknown;
  * refuses a call without the token. Diff `12` is what `creatediff` makes, a revision created by `revision.edit` is D50,
  * and the token is user `me`'s.
  */
-function phorge({ revisions = [], diffs = [], changes = [], uris = [], routes = {} }: {
+function uri(effective: string, display = 'always') {
+  return { fields: { uri: { effective }, io: { effective: 'read' }, display: { effective: display } } };
+}
+
+function phorge({ revisions = [], diffs = [], changes = [], uris = [uri(ORIGIN_URL)], routes = {} }: {
   revisions?: Array<ReturnType<typeof revision>>;
   diffs?: Array<ReturnType<typeof diff>>;
   changes?: object[];
@@ -336,14 +343,15 @@ function commitFiles(repo: string, files: Record<string, string | Buffer>, messa
  * A bare origin and a checkout of it: `base` on main, `branch` on top of it in BRANCH, both pushed, and then main
  * moved on from another clone, so the merge base is not main's tip and the checkout lacks that tip.
  */
-function branchRepos(base: Record<string, string | Buffer>, branch: Record<string, string | Buffer>) {
+function branchRepos(base: Record<string, string | Buffer>, branch: Record<string, string | Buffer>, originUrl = ORIGIN_URL) {
   const root = tempDir('teamai-phab-git-');
   const origin = path.join(root, 'origin.git');
   const work = path.join(root, 'work');
   const other = path.join(root, 'other');
   git(root, 'init', '--bare', '--quiet', '-b', 'main', origin);
   git(root, 'init', '--quiet', '-b', 'main', work);
-  git(work, 'remote', 'add', 'origin', origin);
+  git(work, 'config', `url.file://${origin}.insteadOf`, originUrl);
+  git(work, 'remote', 'add', 'origin', originUrl);
   const mergeBase = commitFiles(work, base, 'base');
   git(work, 'push', '--quiet', 'origin', 'main');
   git(work, 'checkout', '--quiet', '-b', BRANCH);
@@ -410,6 +418,30 @@ describe('Phabricator revisions', () => {
     expect(commits[head]?.parents).toEqual([mergeBase]);
   });
 
+  it('names a clone URL by host, port and path, whatever its user, scheme spelling or .git', () => {
+    const same = 'phab.example.test:22/source/skills';
+
+    expect(cloneIdentity('ssh://git@phab.example.test/source/skills.git')).toBe(same);
+    expect(cloneIdentity('ssh://vcs@PHAB.example.test:22/source/skills/')).toBe(same);
+    expect(cloneIdentity('git@phab.example.test:source/skills.git')).toBe(same);
+    expect(cloneIdentity('https://user:secret@phab.example.test/source/skills.git')).toBe('phab.example.test:443/source/skills');
+    expect(cloneIdentity('ssh://git@vcs.example.test:2222/diffusion/2/skills.git')).toBe('vcs.example.test:2222/diffusion/2/skills');
+    expect(cloneIdentity('/srv/repos/skills.git')).toBeUndefined();
+    expect(cloneIdentity('file:///srv/repos/skills.git')).toBeUndefined();
+  });
+
+  it('sends nothing when the repository it found is not the clone origin pushes to', async () => {
+    // teamai.yaml names phab.example.test, but the checkout's origin is a same-named repository on another instance.
+    const { work } = branchRepos({ 'README.md': 'shared\n' }, { 'review.md': '# Review\n' }, 'ssh://git@vcs.elsewhere.test:2222/source/skills.git');
+    const server = phorge({ changes: [textChange], uris: [uri(ORIGIN_URL), uri('https://phab.example.test/source/skills.git')] });
+
+    await expect(provider.createPullRequest(prOptions(work))).rejects.toThrow(
+      /origin \(vcs\.elsewhere\.test:2222\/source\/skills\) is not a clone URI of repository skills on https:\/\/phab\.example\.test .*nothing was sent/,
+    );
+
+    expect(server.steps().filter((step) => ['differential.createrawdiff', 'file.upload', 'differential.creatediff', 'differential.revision.edit'].includes(step ?? ''))).toEqual([]);
+  });
+
   it('gives an open revision already at the branch tip no new diff', async () => {
     const { work, head } = branchRepos({ 'README.md': 'shared\n' }, { 'review.md': '# Review\n' });
     const server = phorge({ revisions: [revision(3)], diffs: [diff(20, 3, [['branch', BRANCH]], head)], changes: [textChange] });
@@ -464,7 +496,6 @@ describe('Phabricator revisions', () => {
     // A submodule's change is the commits it points at, with no file in the branch to read.
     const gitlinkCorpus = `-Subproject commit ${'a'.repeat(40)}\n+Subproject commit ${'b'.repeat(40)}\n`;
     const gitlinkChange = { type: '2', fileType: '1', oldPath: 'vendor/lib', currentPath: 'vendor/lib', metadata: [], hunks: [{ corpus: gitlinkCorpus }] };
-    const uri = (effective: string, display: string) => ({ fields: { uri: { effective }, io: { effective: 'read' }, display: { effective: display } } });
     const pwned = path.join(root, 'PWNED');
     // A repository on this machine whose branch has nothing to review: reading it would fail the sync.
     const decoy = path.join(root, 'decoy.git');

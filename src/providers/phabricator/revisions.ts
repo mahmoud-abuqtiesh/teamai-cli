@@ -91,6 +91,40 @@ interface Repository {
   phid: string;
   /** Clone URIs readers may fetch from, the one Diffusion shows first. */
   cloneUris: string[];
+  /** Every clone URI Diffusion lists for it, as {@link cloneIdentity} names them. */
+  identities: string[];
+  /** The repository and instance, for messages. */
+  where: string;
+}
+
+const DEFAULT_PORTS = new Map([['ssh:', '22'], ['git:', '9418'], ['http:', '80'], ['https:', '443']]);
+
+/**
+ * The repository a clone URL names, as `host:port/path`: without its user or credentials, with the scheme's default
+ * port, and without `.git` or a trailing slash. Undefined for a local path or a URL git would not reach over a network.
+ * ponytail: compares URLs as written; a clone through a `~/.ssh/config` alias needs `ssh -G` resolution here.
+ */
+export function cloneIdentity(url: string): string | undefined {
+  const scp = url.includes('://') ? null : /^[^@\s/]+@([^:\s/]+):(.+)$/.exec(url.trim());
+  let host: string;
+  let port: string | undefined;
+  let pathname: string;
+
+  if (scp) {
+    [host, port, pathname] = [scp[1] ?? '', '22', `/${scp[2] ?? ''}`];
+  } else {
+    try {
+      const parsed = new URL(url.trim());
+
+      [host, port, pathname] = [parsed.hostname, parsed.port || DEFAULT_PORTS.get(parsed.protocol), parsed.pathname];
+    } catch {
+      return undefined;
+    }
+  }
+
+  if (!host || !port) return undefined;
+
+  return `${host.toLowerCase()}:${port}${pathname.replace(/\/{2,}/g, '/').replace(/\/+$/, '').replace(/\.git$/, '')}`;
 }
 
 /** The clone URIs a Phabricator generates: a network URL or scp form, never a local path or a `-` option. */
@@ -111,12 +145,18 @@ async function findRepository(target: ConduitTarget, diffusion: DiffusionRepo, s
 
   if (!repository) throw new Error(`Phabricator at ${target.baseUrl} has no repository ${diffusion.value} you can see.`);
 
-  const uris = (repository.attachments?.uris?.uris ?? [])
-    .map(({ fields }) => fields)
+  const listed = (repository.attachments?.uris?.uris ?? []).map(({ fields }) => fields);
+
+  const uris = listed
     .filter((fields) => !fields.disabled && (fields.io.effective === 'read' || fields.io.effective === 'readwrite') && CLONE_URI.test(fields.uri.effective))
     .sort((a, b) => Number(b.display.effective === 'always') - Number(a.display.effective === 'always'));
 
-  return { phid: repository.phid, cloneUris: uris.map((fields) => fields.uri.effective) };
+  return {
+    phid: repository.phid,
+    cloneUris: uris.map((fields) => fields.uri.effective),
+    identities: listed.flatMap((fields) => cloneIdentity(fields.uri.effective) ?? []),
+    where: `repository ${diffusion.value} on ${target.baseUrl}`,
+  };
 }
 
 function targetOf(repo: string) {
@@ -328,14 +368,29 @@ interface Change {
  * A repository that holds the tips origin has for `source` and `target`: the checkout at `cwd` when it has an origin,
  * fetching what it lacks, else a temporary one fetched from the first clone URI that answers. Workflow delivery runs
  * outside any checkout, which is the second case.
+ *
+ * A checkout's origin must be one of the repository's clone URIs: when the team config or a misrouted SSH host named
+ * a repository on another instance, its content would otherwise be uploaded there.
  */
 async function withBranchTips<T>(
-  { cwd, source, into, cloneUris, signal }: { cwd?: string; source: string; into: string; cloneUris: string[]; signal: AbortSignal },
+  { cwd, source, into, repository, signal }: { cwd?: string; source: string; into: string; repository: Repository; signal: AbortSignal },
   read: (repo: string, tips: { head: string; target: string }) => Promise<T>,
 ): Promise<T> {
   const refs = [`refs/heads/${source}`, `refs/heads/${into}`];
+  const origin = cwd ? await runGit(cwd, ['config', '--get', 'remote.origin.url'], signal) : undefined;
 
-  if (cwd && (await runGit(cwd, ['config', '--get', 'remote.origin.url'], signal)).code === 0) {
+  if (cwd && origin?.code === 0) {
+    const named = cloneIdentity(origin.stdout.trim());
+
+    if (!named || !repository.identities.includes(named)) {
+      throw new Error(
+        `This clone's origin (${named ?? 'not a network URL'}) is not a clone URI of ${repository.where} `
+        + `(${repository.identities.join(', ') || 'none listed'}), so nothing was sent there. `
+        + 'Make teamai.yaml\'s repo: name the repository origin pushes to; where the SSH host is not the web host, '
+        + 'set PHABRICATOR_URL to the instance that serves origin.',
+      );
+    }
+
     const listed = await gitOutput(cwd, ['ls-remote', 'origin', ...refs], signal, `read ${source} and ${into} on origin`);
 
     const tips = new Map(listed.trim().split('\n').filter(Boolean).map((line) => {
@@ -361,7 +416,7 @@ async function withBranchTips<T>(
     await gitOutput(scratch, ['init', '--bare', '--quiet'], signal, 'create a scratch repository');
     const failures: string[] = [];
 
-    for (const uri of cloneUris) {
+    for (const uri of repository.cloneUris) {
       const fetched = await runGit(scratch, ['fetch', '--no-tags', '--quiet', '--', uri, `+${refs[0]}:refs/teamai/head`, `+${refs[1]}:refs/teamai/target`], signal);
 
       if (fetched.code === 0) {
@@ -616,7 +671,7 @@ export async function syncPhabricatorRevision(opts: PrCreateOptions): Promise<st
   const scope = { repositoryPHID: repository.phid, source: opts.source, into: opts.target, signal };
   const [open] = await revisionsOfBranch(target, { ...scope, statuses: OPEN_STATUSES });
 
-  const diff = await withBranchTips({ cwd: opts.cwd, source: opts.source, into: opts.target, cloneUris: repository.cloneUris, signal }, async (repo, tips) => {
+  const diff = await withBranchTips({ cwd: opts.cwd, source: opts.source, into: opts.target, repository, signal }, async (repo, tips) => {
     if (open?.head === tips.head) return undefined;
 
     return uploadDiff(target, { ...scope, repo, change: await readChange(repo, tips, signal) });

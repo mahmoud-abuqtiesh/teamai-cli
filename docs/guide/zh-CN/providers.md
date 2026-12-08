@@ -350,6 +350,10 @@ TeamAI 会通过 `PHABRICATOR_URL`（如已设置）访问该 host 的实例，�
 `~/.arcrc` 中有多个实例时，还要设置 `PHABRICATOR_URL=https://phabricator.example.com`。
 `~/.arcrc` 中该实例的 token 仍然适用。
 
+`teamai push` 发送变更前，会检查克隆的 origin 是否为它找到的仓库在 Diffusion 中列出的某个克隆 URI。
+两者不一致时（例如 SSH host 解析到了另一个实例，或 `teamai.yaml` 的 `repo:` 指向的仓库与 origin 不同），推送分支仍留在 origin 上，但不会创建或更新 revision，也不会上传任何内容。
+origin 与克隆 URI 按 host、端口和路径比较，因此请使用 Diffusion 显示的 URL 克隆，不要通过 `~/.ssh/config` 别名克隆。
+
 TeamAI 不创建仓库。
 请先在 Diffusion 中创建；仓库不存在时，`teamai init` 会打印 Diffusion 创建表单的链接并停止。
 
