@@ -441,6 +441,12 @@ describe('Phabricator revisions', () => {
     expect(commits[head]?.parents).toEqual([mergeBase]);
   });
 
+  it('names the default branch Diffusion records, which an empty clone over SSH cannot learn from git', async () => {
+    phorge({ routes: { 'diffusion.repository.search': () => ({ data: [{ phid: 'PHID-REPO-1', fields: { defaultBranch: 'master' } }] }) } });
+
+    await expect(provider.defaultBranch(REPO)).resolves.toBe('master');
+  });
+
   it('names a clone URL as Phorge does: scheme family, host, port and path, and no name after a Diffusion identifier', () => {
     for (const url of [ORIGIN_URL, 'ssh://vcs@PHAB.example.test:22/source/skills/', 'git@phab.example.test:source/skills.git', 'git+ssh://git@phab.example.test/source/skills.GIT']) {
       expect(cloneIdentity(url)).toBe('ssh://phab.example.test/source/skills');

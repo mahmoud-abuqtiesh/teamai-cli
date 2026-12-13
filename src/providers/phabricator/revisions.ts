@@ -39,6 +39,7 @@ const CursorSchema = z.object({ after: z.string().nullish() });
 const RepositorySearchSchema = z.object({
   data: z.array(z.object({
     phid: z.string(),
+    fields: z.object({ defaultBranch: z.string().nullish() }).optional(),
     attachments: z.object({
       uris: z.object({
         uris: z.array(z.object({
@@ -96,6 +97,7 @@ interface Repository {
   identities: string[];
   /** The repository and instance, for messages. */
   where: string;
+  defaultBranch?: string;
 }
 
 /**
@@ -167,6 +169,7 @@ async function findRepository(target: ConduitTarget, diffusion: DiffusionRepo, s
     cloneUris: uris.map((fields) => fields.uri.effective),
     identities: uris.flatMap((fields) => cloneIdentity(fields.uri.effective) ?? []),
     where: `repository ${diffusion.value} on ${target.baseUrl}`,
+    defaultBranch: repository.fields?.defaultBranch ?? undefined,
   };
 }
 
@@ -671,6 +674,13 @@ async function reviewerPHIDs(target: ConduitTarget, names: string[], signal: Abo
   }
 
   return phids;
+}
+
+/** The branch Diffusion names as `repo`'s default. */
+export async function phabricatorDefaultBranch(repo: string): Promise<string | undefined> {
+  const { target, diffusion } = targetOf(repo);
+
+  return (await findRepository(target, diffusion, AbortSignal.timeout(SYNC_TIMEOUT_MS))).defaultBranch;
 }
 
 /**

@@ -92,6 +92,12 @@ export interface Provider<TMergeRequest = unknown> {
    * branch teamai rebuilds gets a commit on top of its old tip instead of a force-push.
    */
   readonly keepsBranchHistory?: boolean;
+  /**
+   * Present on a host that knows a repository's default branch when git cannot learn it from an empty clone
+   * (Phabricator's Diffusion over SSH advertises no HEAD): the branch named by `repo`, an `owner/repo` of
+   * {@link parseRepoInput}, or undefined when the host names none.
+   */
+  defaultBranch?(repo: string): Promise<string | undefined>;
   readonly pullRequests: PullRequestLookup | null;
   fetchMergeRequest?(url: string): Promise<TMergeRequest>;
   listOrgRepos?(org: string, opts?: { maxRepos?: number }): Promise<OrgRepoInfo[]>;

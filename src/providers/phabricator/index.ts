@@ -5,7 +5,7 @@ import { GenericGitProvider } from '../git/index.js';
 import { defaultPhabricatorBaseUrl, hasPhabricatorToken, phabricatorBaseUrlFor } from './config.js';
 import { conduit, conduitTarget } from './conduit.js';
 import { parsePhabricatorExistingRemote, parsePhabricatorRepoInput, parseRepoRef } from './repo-url.js';
-import { phabricatorFindOpenRevision, phabricatorRevisionHistory, syncPhabricatorRevision } from './revisions.js';
+import { phabricatorDefaultBranch, phabricatorFindOpenRevision, phabricatorRevisionHistory, syncPhabricatorRevision } from './revisions.js';
 
 const WhoamiSchema = z.object({ userName: z.string() });
 
@@ -77,6 +77,10 @@ export class PhabricatorProvider implements GitProvider {
 
   async updatePullRequest(opts: PrCreateOptions): Promise<string> {
     return syncPhabricatorRevision(opts);
+  }
+
+  defaultBranch(repo: string): Promise<string | undefined> {
+    return phabricatorDefaultBranch(repo);
   }
 
   getDefaultEmailDomain(): string | null {

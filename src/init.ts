@@ -7,7 +7,7 @@ import { readWorkspaceChildren } from './workspace-children.js';
 import { readSelfModeMarker } from './bootstrap.js';
 import { hasUserScopeInstall, loadMemberSettings, markMemberSettingsWritten, saveLocalConfig, loadTeamConfig, saveLocalConfigForScope, loadLocalConfigForScope, loadStateForScope, refreshRoleAssignment, saveStateForScope, resolveProjectDataHome, teamToolIds } from './config.js';
 import { codexTrustPolicy, deliveredHookFiles, describeUnappliedTeamHooks, hasTeamaiHooks, reconcileHooks, reconcileTeamHooksForConfig, reportCodexTrust, trustCodexForScope } from './hooks.js';
-import { configureGitUser, resolveAnchors, initRepo, isGitRepo, getRemoteUrl, getConfiguredRemoteUrl, remotesMatch, redactGitCredentials, pullRepoFastForward, DetachedTeamRepoError, pushRepoDirectly, autoPushViaMR, gitBlockTimeoutMs, createGitWithBlockTimeout } from './utils/git.js';
+import { configureGitUser, resolveAnchors, initRepo, isGitRepo, getRemoteUrl, getConfiguredRemoteUrl, remotesMatch, redactGitCredentials, pullRepoFastForward, DetachedTeamRepoError, pushRepoDirectly, autoPushViaMR, gitBlockTimeoutMs, createGit, createGitWithBlockTimeout, hasCommits } from './utils/git.js';
 import { withTimeout } from './utils/async.js';
 import { cloneTargetOf, getProvider, detectProvider, detectProviderForInit, probePhabricator, RepoNotFoundError, OrganizationNotFoundError, RepoCreatePermissionError } from './providers/index.js';
 import { parseGenericGitExistingRemote } from './providers/git/repo-url.js';
@@ -1897,7 +1897,7 @@ export async function initSelfMode(options: GlobalOptions & {
   // push — the user pushes their business repo themselves.
   if (!options.dryRun) {
     try {
-      const { commitPaths, hasCommits } = await import('./utils/git.js');
+      const { commitPaths } = await import('./utils/git.js');
       const hadCommits = await hasCommits(businessRepoRoot);
 
       // Only the committable, portable knowledge parts of .teamai/. Machine-local
@@ -2701,6 +2701,19 @@ export async function init(options: GlobalOptions & {
   // after that go to teamai-reports.
   if (createdSkeleton && !options.dryRun) {
     try {
+      // The clone of an empty repo starts on init.defaultBranch, not on the branch the host calls its default.
+      if (provider.defaultBranch && !await hasCommits(localPath)) {
+        let remoteDefault: string | undefined;
+
+        try {
+          remoteDefault = await provider.defaultBranch(`${repoInfo.owner}/${repoInfo.repo}`);
+        } catch (e) {
+          log.warn(`Could not read the team repo's default branch, so the skeleton goes to the clone's branch: ${e instanceof Error ? e.message : String(e)}`);
+        }
+
+        if (remoteDefault) await createGit(localPath).raw(['symbolic-ref', 'HEAD', `refs/heads/${remoteDefault}`]);
+      }
+
       await withTimeout(
         pushRepoDirectly(localPath, '[teamai] Initialize team repo skeleton', [
           'teamai.yaml',
