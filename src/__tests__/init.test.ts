@@ -13,7 +13,7 @@ const mockGit = {
   commit: vi.fn(),
   push: vi.fn(),
   revparse: vi.fn().mockResolvedValue('main'),
-  raw: vi.fn(),
+  raw: vi.fn(async (): Promise<string> => ''),
   outputHandler: vi.fn().mockReturnThis(),
 };
 

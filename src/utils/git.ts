@@ -538,6 +538,11 @@ export async function initRepo(remote: string, localPath: string): Promise<void>
  * If email is not provided and defaultEmailDomain is given,
  * generates `<username>@<domain>`. If neither is provided,
  * skips email configuration (uses git global config).
+ *
+ * A key git already resolves from outside the clone (global config, or an
+ * `includeIf` it pulls in) is left to that identity, and teamai's own earlier
+ * value for it is removed, so hosts that check commit identities see the
+ * member's configured name.
  */
 export async function configureGitUser(
   localPath: string,
@@ -548,16 +553,34 @@ export async function configureGitUser(
 ): Promise<void> {
   const git = createGit(localPath);
   const name = displayName || username;
-  await git.addConfig('user.name', name);
 
   const resolvedEmail = email
     || (defaultEmailDomain ? `${username}@${defaultEmailDomain}` : null);
 
-  if (resolvedEmail) {
-    await git.addConfig('user.email', resolvedEmail);
-    log.debug(`Git user configured: ${name} <${resolvedEmail}>`);
-  } else {
-    log.debug(`Git user configured: ${name} (email from global git config)`);
+  const outside = new Set<string>();
+  const local = new Map<string, string>();
+  const scoped = await git.raw(['config', '--show-scope', '--get-regexp', '^user\\.(name|email)$']).catch(() => '');
+
+  for (const line of scoped.split('\n')) {
+    const match = /^(\S+)\t(\S+) (.*)$/.exec(line);
+
+    if (!match) continue;
+    const [, scope = '', key = '', value = ''] = match;
+
+    if (scope === 'local') local.set(key, value);
+    else outside.add(key);
+  }
+
+  for (const [key, value] of [['user.name', name], ['user.email', resolvedEmail]] as const) {
+    if (!value) continue;
+
+    if (!outside.has(key)) {
+      await git.addConfig(key, value);
+      log.debug(`Git ${key} configured: ${value}`);
+    } else if (local.get(key) === value) {
+      await git.raw(['config', '--unset-all', key]);
+      log.debug(`Git ${key} left to the member's git config`);
+    }
   }
 }
 

@@ -78,7 +78,7 @@ vi.mock('@teamai/shared/log', () => ({
   },
 }));
 
-import { generateBranchName, pushRepoBranch, checkoutMaster, pushRepoDirectly, initRepo, configureGitUser, getHeadRev, resetToCleanMaster, isMetadataOnlyDiff, isGitRepo, normalizeRepoUrlForCompare, remotesMatch, redactGitCredentials, pullRepo, pullRepoFastForward, pushLearningToOrigin, gitCommonDir, unusedBranchName } from '../utils/git.js';
+import { generateBranchName, pushRepoBranch, checkoutMaster, pushRepoDirectly, initRepo, getHeadRev, resetToCleanMaster, isMetadataOnlyDiff, isGitRepo, normalizeRepoUrlForCompare, remotesMatch, redactGitCredentials, pullRepo, pullRepoFastForward, pushLearningToOrigin, gitCommonDir, unusedBranchName } from '../utils/git.js';
 import fse from 'fs-extra';
 import { createGit, createGitWithBlockTimeout, disableGitTerminalPrompt, longPathArgs } from '../utils/git.js';
 
@@ -505,33 +505,6 @@ describe('initRepo', () => {
     expect(fse.ensureDir).toHaveBeenCalledWith('/tmp/test-repo');
     expect(mockGit.init).toHaveBeenCalled();
     expect(mockGit.addRemote).toHaveBeenCalledWith('origin', 'https://git.woa.com/team/repo.git');
-  });
-});
-
-describe('configureGitUser', () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it('should set user.name and user.email with default domain', async () => {
-    await configureGitUser('/repo', 'alice', 'Alice', undefined, 'tencent.com');
-
-    expect(mockGit.addConfig).toHaveBeenCalledWith('user.name', 'Alice');
-    expect(mockGit.addConfig).toHaveBeenCalledWith('user.email', 'alice@tencent.com');
-  });
-
-  it('should fall back to username when displayName is not provided', async () => {
-    await configureGitUser('/repo', 'bob', undefined, undefined, 'tencent.com');
-
-    expect(mockGit.addConfig).toHaveBeenCalledWith('user.name', 'bob');
-    expect(mockGit.addConfig).toHaveBeenCalledWith('user.email', 'bob@tencent.com');
-  });
-
-  it('should use custom email when provided', async () => {
-    await configureGitUser('/repo', 'charlie', 'Charlie', 'charlie@custom.com');
-
-    expect(mockGit.addConfig).toHaveBeenCalledWith('user.name', 'Charlie');
-    expect(mockGit.addConfig).toHaveBeenCalledWith('user.email', 'charlie@custom.com');
   });
 });
 
