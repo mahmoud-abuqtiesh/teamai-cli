@@ -2,8 +2,8 @@ import { autoDetectInit, loadStateForScope, saveStateForScope } from './config.j
 import { reconcilePlacementRecords } from './utils/pending-push.js';
 import { deliversEveryNamespace } from './resource-namespaces.js';
 import { assertNotReadOnly } from './read-only.js';
-import { DetachedTeamRepoError, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName } from './utils/git.js';
-import { createPrWithFallback, filterExistingTopLevelPaths, providerOpensPullRequests } from './push.js';
+import { DetachedTeamRepoError, pullRepo, checkoutMaster, unusedBranchName } from './utils/git.js';
+import { commitReviewBranch, createPrWithFallback, filterExistingTopLevelPaths, providerOpensPullRequests } from './push.js';
 import { log, spinner } from '@teamai/shared/log';
 import { getHandler } from './resources/index.js';
 import type { GlobalOptions, ResourceType, LocalConfig, TeamaiConfig, State } from './types.js';
@@ -342,8 +342,9 @@ async function removeCore(
       candidateDirs,
     );
 
-    const hasChanges = await pushRepoBranch(
-      localConfig.repo.localPath,
+    const hasChanges = await commitReviewBranch(
+      teamConfig,
+      localConfig,
       commitMsg,
       gitFiles,
       branchName,

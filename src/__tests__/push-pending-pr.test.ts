@@ -600,23 +600,25 @@ describe('push() with an open PR', () => {
       expect(outcome.completed).toBe(true);
     });
 
-    it('stacks on the branch and brings the recorded PR up to it on a host where it does not follow its branch', async () => {
+    it('rebuilds the branch in the clone alone, where the host reviews it unpushed, and brings the recorded PR up to it', async () => {
       const recorded = 'https://review.example.test/D5';
       const updatePullRequest = vi.fn().mockResolvedValue(recorded);
+      // Origin never got the branch, so the host's open request is what keeps the record.
+      mockRemoteBranchExists.mockResolvedValue(false);
       mockLoadStateForScope.mockResolvedValue(makeState([makeEntry({ prUrl: recorded })]));
       const provider = {
         parseRepoInput: () => ({ owner: 'test', repo: 'repo' }),
         createPullRequest: mockCreatePullRequest,
         pullRequests: { findOpen: async () => recorded, history: async () => [] },
         updatePullRequest,
-        keepsBranchHistory: true,
+        reviewsUnpushedBranch: true,
       };
 
       const outcome = { completed: false };
       await vi.mocked(getProvider).withImplementation(() => provider as never, () => push({}, outcome));
 
-      expect(mockPushRepoBranch.mock.calls[0][4]).toEqual({ reuseBranch: true, keepHistory: true });
-      expect(updatePullRequest).toHaveBeenCalledTimes(1);
+      expect(mockPushRepoBranch.mock.calls[0][4]).toEqual({ reuseBranch: true, local: true });
+      expect(updatePullRequest.mock.calls.map(([opts]) => opts.unpushed)).toEqual([true]);
       expect(mockCreatePullRequest).not.toHaveBeenCalled();
       expect(outcome.completed).toBe(true);
     });
@@ -632,7 +634,6 @@ describe('push() with an open PR', () => {
         createPullRequest: mockCreatePullRequest,
         pullRequests: { findOpen: async () => recorded, history: async () => [] },
         updatePullRequest,
-        keepsBranchHistory: true,
       };
 
       const outcome = { completed: false };

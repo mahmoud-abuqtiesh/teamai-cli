@@ -21,6 +21,8 @@ vi.mock('../utils/git.js', async (importOriginal) => ({
 const prMocks = vi.hoisted(() => ({
   createPrWithFallback: vi.fn().mockResolvedValue('https://example.test/team/repo/pull/1'),
   providerOpensPullRequests: vi.fn().mockReturnValue(true),
+  commitReviewBranch: (...args: unknown[]) => gitMocks.pushRepoBranch(...args),
+  reviewBranchReady: () => 'Pushed branch',
 }));
 vi.mock('../push.js', () => prMocks);
 

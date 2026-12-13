@@ -14,7 +14,7 @@
  */
 import path from 'node:path';
 import { pathExists } from './fs.js';
-import { remoteBranchExists, hashObject, blobInHistory, pathAddedSince, pathDeletedSince, getHeadCommit, getFileContentAtRev } from './git.js';
+import { createGit, dropLocalBranch, remoteBranchExists, hashObject, blobInHistory, pathAddedSince, pathDeletedSince, getHeadCommit, getFileContentAtRev } from './git.js';
 import { placedResourcePath } from '../push-namespaces.js';
 import { log } from '@teamai/shared/log';
 import type { PendingPush, PendingPushItem, ResourceItem, State } from '../types.js';
@@ -79,17 +79,40 @@ export async function openPrDestinations(input: {
   return found;
 }
 
+/** Whether the host still has an open request of a branch that never reached origin. Throws when the host cannot say. */
+export type ReviewOpen = (branch: string) => Promise<boolean>;
+
+/**
+ * Whether a record's request can still be open: false once it cannot, null when nobody could say. A pushed branch
+ * answers by being on origin. With `reviewOpen` the branch lives in the clone alone, so the host answers, and a record
+ * whose request was never opened lasts as long as the local branch a retry opens it from.
+ */
+async function recordStillOpen(repoPath: string, entry: PendingPush, reviewOpen?: ReviewOpen): Promise<boolean | null> {
+  if (!reviewOpen) return remoteBranchExists(repoPath, entry.branch);
+
+  if (!entry.prUrl) return createGit(repoPath).revparse(['--verify', `refs/heads/${entry.branch}`]).then(() => true, () => false);
+
+  return reviewOpen(entry.branch).catch(() => null);
+}
+
+/** Forget a record, and with `reviewOpen` the local branch that was its only state. */
+async function dropRecord(repoPath: string, entry: PendingPush, why: string, reviewOpen?: ReviewOpen): Promise<void> {
+  log.debug(`Dropping pending push ${entry.branch}: ${why}`);
+
+  if (reviewOpen) await dropLocalBranch(repoPath, entry.branch);
+}
+
 /**
  * Drop records whose branch is gone from origin, before the scan reads them
  * for destinations. `prunePendingPushes` applies the scan-presence rule after
  * the scan; the two together keep exactly what it keeps on its own.
  */
-export async function dropClosedPendingPushes(repoPath: string, pending: PendingPush[]): Promise<PendingPush[]> {
+export async function dropClosedPendingPushes(repoPath: string, pending: PendingPush[], reviewOpen?: ReviewOpen): Promise<PendingPush[]> {
   const kept: PendingPush[] = [];
 
   for (const entry of pending ?? []) {
-    if (await remoteBranchExists(repoPath, entry.branch) === false) {
-      log.debug(`Dropping pending push ${entry.branch}: branch gone from origin`);
+    if (await recordStillOpen(repoPath, entry, reviewOpen) === false) {
+      await dropRecord(repoPath, entry, reviewOpen ? 'no open request' : 'branch gone from origin', reviewOpen);
       continue;
     }
 
@@ -112,6 +135,7 @@ export async function prunePendingPushes(
   repoPath: string,
   pending: PendingPush[],
   scanned: ResourceItem[],
+  reviewOpen?: ReviewOpen,
 ): Promise<{ pending: PendingPush[]; changed: boolean }> {
   // Kept by name, a superset of destination matches: a record kept too long is
   // only ever used through `isRecordedItem`, while one dropped too early opens a
@@ -125,14 +149,12 @@ export async function prunePendingPushes(
     const stillScanned = entry.items.some((i) => scannedKeys.has(itemKey(i.type, i.name)));
 
     if (!stillScanned) {
-      log.debug(`Dropping pending push ${entry.branch}: resources no longer pending`);
+      await dropRecord(repoPath, entry, 'resources no longer pending', reviewOpen);
       continue;
     }
 
-    const exists = await remoteBranchExists(repoPath, entry.branch);
-
-    if (exists === false) {
-      log.debug(`Dropping pending push ${entry.branch}: branch gone from origin`);
+    if (await recordStillOpen(repoPath, entry, reviewOpen) === false) {
+      await dropRecord(repoPath, entry, reviewOpen ? 'no open request' : 'branch gone from origin', reviewOpen);
       continue;
     }
 

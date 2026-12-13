@@ -350,7 +350,7 @@ The token in `~/.arcrc` for that instance still applies.
 Diffusion must list the SSH URL members clone from: set `diffusion.ssh-host` (and `diffusion.ssh-port`) to that host, or add the URL as a custom URI that reads.
 
 Before `teamai push` sends a change, it checks that the URL git fetches origin from is a clone URI the repository it found serves (not disabled, and readable).
-When it is not, as when the SSH host resolves to another instance or `teamai.yaml`'s `repo:` names another repository than origin, the push branch stays on origin but no revision is opened or updated, and nothing is uploaded.
+When it is not, as when the SSH host resolves to another instance or `teamai.yaml`'s `repo:` names another repository than origin, no revision is opened or updated and nothing is uploaded; the change stays on a local branch of your team clone.
 The URLs are compared as Phorge compares them: by scheme family, host, port and path, without the user, `.git`, or a name after `/diffusion/<CALLSIGN>` or `/diffusion/<id>`.
 `insteadOf` rewrites apply, and an ssh host and port are taken as `ssh -G` resolves them from `~/.ssh/config`; a `-F` or `-p` in `GIT_SSH_COMMAND` is not.
 
@@ -359,7 +359,9 @@ Create it in Diffusion first; when it is missing, `teamai init` prints the link 
 
 ### Push and review
 
-`teamai push` opens one Differential revision for each push branch, with the `teamai.yaml` reviewers added to it.
+`teamai push` opens one Differential revision for each change, with the `teamai.yaml` reviewers added to it.
+It uploads the diff to the revision, as `arc diff` does, and pushes no branch to origin.
+The change is committed on a local branch of your team clone, named `teamai/push/<user>/<time>`, which the revision records as its branch.
 A reviewer is a Phabricator username, or a project as `#<slug>`.
 Quote a project in YAML, because `#` starts a comment there:
 
@@ -372,8 +374,11 @@ reviewers:
 
 A reviewer Phabricator does not know is skipped with a warning.
 The member who pushes is left out of their own revision's reviewers, because Phabricator refuses an author as a reviewer.
-When you push a resource again while its revision is open, TeamAI adds a commit to the same branch and updates the revision with a new diff.
-It never rewrites the branch.
+When you push a resource again while its revision is open, TeamAI rebuilds that local branch on the current default branch and updates the same revision with a new diff.
+A push that changes nothing uploads no diff.
+Once the revision is landed or abandoned, the next `teamai push` deletes the local branch, and pushing the resource again opens a new revision.
+The other commands that propose a change, such as `teamai init` with reviewers and `teamai remove`, delete their local branch as soon as the revision is open.
+When a revision cannot be opened, the local branch is kept and the command says where it is; run the command again to retry.
 
 ### Landing
 
@@ -389,9 +394,11 @@ arc land
 
 ### What to expect
 
+- Two flows still push a branch, because other machines read it from origin: a workflow run, whose pull request step opens the revision from the branch the run pushed, and learning promotion, which pushes a `teamai/push/` branch.
+  Reports and learnings also stay on their own branches, `teamai-reports` and `teamai-learnings`.
 - Phabricator's dangerous change protection refuses a push that rewrites or deletes a branch.
-  That is why TeamAI adds commits instead of force-pushing.
-  It also means TeamAI's push branches stay on the server after landing, until an administrator removes them.
+  So a branch pushed by learning promotion, or by a TeamAI version that still pushed a branch for every change, stays on the server until an administrator removes it.
+  A revision one of those versions opened is updated from a local branch from now on, and its old branch on origin is left as it is.
 - A workflow run deletes its branches on origin once it succeeds, and `teamai doctor --fix` removes what runs left ([The branches a run leaves](workflow.md#the-branches-a-run-leaves)).
   On a Phabricator repository, these deletions, and any workflow step that rewrites a branch, need dangerous changes allowed for that repository.
   Without that, the branches stay, the run warns, and each later `teamai doctor --fix` tries again.

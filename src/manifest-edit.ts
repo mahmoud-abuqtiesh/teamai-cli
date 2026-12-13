@@ -1,6 +1,6 @@
-import { DetachedTeamRepoError, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName } from './utils/git.js';
+import { DetachedTeamRepoError, pullRepo, checkoutMaster, unusedBranchName } from './utils/git.js';
 import { log, spinner } from '@teamai/shared/log';
-import { createPrWithFallback, providerOpensPullRequests } from './push.js';
+import { commitReviewBranch, createPrWithFallback, providerOpensPullRequests, reviewBranchReady } from './push.js';
 import type { TeamaiConfig, LocalConfig } from './types.js';
 
 // Shared plumbing for the admin commands that edit `manifest/*.yaml`
@@ -76,8 +76,9 @@ export async function pushManifestChange(input: {
     const branchName = await unusedBranchName(repoPath, localConfig.username);
 
     try {
-        const hasChanges = await pushRepoBranch(
-            repoPath,
+        const hasChanges = await commitReviewBranch(
+            teamConfig,
+            localConfig,
             commitMsg,
             ['manifest/'],
             branchName,
@@ -89,7 +90,7 @@ export async function pushManifestChange(input: {
             return;
         }
 
-        log.success(`Pushed branch ${branchName}`);
+        log.success(reviewBranchReady(teamConfig, localConfig, branchName));
 
         const prUrl = await createPrWithFallback(
             teamConfig,

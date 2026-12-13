@@ -3,12 +3,14 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { autoPushTeamRepo, autoPushViaMR, checkoutMaster, createGit, keepingParents, prepareExplicitBranch, pullRepo, pullRepoFastForward, pushRepoBranch, pushRepoDirectly, resetToCleanMaster } from '../utils/git.js';
+import { autoPushTeamRepo, autoPushViaMR, checkoutMaster, createGit, prepareExplicitBranch, pullRepo, pullRepoFastForward, pushRepoBranch, pushRepoDirectly, resetToCleanMaster } from '../utils/git.js';
 import { LocalConfigSchema, type LocalConfig } from '../types.js';
 import { loadLocalConfigForScope, saveLocalConfigForScope } from '../config.js';
 import * as gitModule from '../utils/git.js';
 import * as teamRef from '../team-ref.js';
 import { explicitBranchRefusal } from '../push.js';
+import { dropClosedPendingPushes } from '../utils/pending-push.js';
+import * as providers from '../providers/index.js';
 import { getHandler } from '../resources/index.js';
 import { TeamaiConfigSchema } from '../types.js';
 import { resolveTeamRef, teamRefBlocker } from '../team-ref.js';
@@ -751,74 +753,125 @@ describe('pushRepoBranch explicit destination', () => {
   });
 });
 
-describe('pushRepoBranch rebuilding an open request\'s branch on an origin that refuses rewrites', () => {
+describe('a review branch that stays in the clone', () => {
   const branch = 'teamai/push/member/1';
+  // What push passes for a provider that reviews an unpushed branch.
+  const reuse = { reuseBranch: true, local: true };
+  const tipOf = async (repo: string, ref: string) => (await createGit(repo).revparse([ref])).trim();
+  const heads = async (repo: string) => (await createGit(repo).raw(['for-each-ref', '--format=%(refname:short)', 'refs/heads'])).trim().split('\n');
 
-  /** The branch pushed with a.txt and b.txt to an origin that refuses rewrites and deletions, as Phabricator does. */
-  async function pushedBranch(name: string) {
-    const made = await fixture(name);
-    const origin = createGit(made.remote);
-    await origin.addConfig('receive.denyNonFastForwards', 'true');
-    await origin.addConfig('receive.denyDeletes', 'true');
-    await fs.writeFile(path.join(made.localPath, 'a.txt'), 'a');
-    await fs.writeFile(path.join(made.localPath, 'b.txt'), 'b');
-    await expect(pushRepoBranch(made.localPath, 'first', ['a.txt', 'b.txt'], branch)).resolves.toBe(true);
-    await checkoutMaster(made.localPath);
-    const tipOf = async (ref: string) => (await origin.revparse([ref])).trim();
+  /** A branch origin holds with one file, as teamai pushed one before it kept review branches local. */
+  async function onOrigin({ seed, remote }: { seed: string; remote: string }, name: string, file: string) {
+    const git = createGit(seed);
+    await git.checkoutLocalBranch(name);
+    await fs.writeFile(path.join(seed, file), 'a');
+    await git.add(file);
+    await git.commit('pushed');
+    await git.push([remote, name]);
 
-    return { ...made, origin, tipOf, tip: await tipOf(branch) };
+    return tipOf(remote, name);
   }
 
   it.each([
-    ['the default branch has not moved', false, ['tip']],
-    ['the default branch moved', true, ['tip', 'main']],
-  ])('stacks the rebuilt tree on the old tip when %s', async (_, mainMoves, expected) => {
-    const { remote, origin, seed, localPath, tipOf, tip } = await pushedBranch(`keep-history-${mainMoves}`);
+    ['moves it to one commit on the default branch for a changed file', 'a2', true, branch],
+    ['puts it back on the tip its request recorded for an unchanged file', 'a', false, 'main'],
+  ])('pushRepoBranch %s, and origin never gets the branch', async (_, text, changed, head) => {
+    const { remote, localPath, git } = await fixture(`local-reuse-${changed}`);
+    await fs.writeFile(path.join(localPath, 'a.txt'), 'a');
+    await expect(pushRepoBranch(localPath, 'first', ['a.txt'], branch, { local: true })).resolves.toBe(true);
+    const tip = await tipOf(localPath, branch);
+    await checkoutMaster(localPath);
+    await fs.writeFile(path.join(localPath, 'a.txt'), text);
 
-    if (mainMoves) {
-      await fs.writeFile(path.join(seed, 'main.txt'), 'main');
-      await createGit(seed).add('main.txt');
-      await createGit(seed).commit('main moves');
-      await createGit(seed).push([remote, 'main']);
-      // push pulls the default branch before it rebuilds a branch on it.
-      await pullRepo(localPath);
+    await expect(pushRepoBranch(localPath, 'again', ['a.txt'], branch, reuse)).resolves.toBe(changed);
+
+    expect(await tipOf(localPath, branch) !== tip).toBe(changed);
+    expect(await tipOf(localPath, `${branch}^`)).toBe(await tipOf(localPath, 'main'));
+    expect(await git.show([`${branch}:a.txt`])).toBe(text);
+    expect((await git.revparse(['--abbrev-ref', 'HEAD'])).trim()).toBe(head);
+    expect(await heads(remote)).toEqual(['main']);
+  });
+
+  it('pushRepoBranch builds a recorded branch the clone lacks from the default branch, whatever origin holds for it', async () => {
+    const made = await fixture('local-reuse-recorded');
+    const pushed = await onOrigin(made, branch, 'a.txt');
+    await made.git.fetch();
+    await fs.writeFile(path.join(made.localPath, 'a.txt'), 'a');
+
+    await expect(pushRepoBranch(made.localPath, 'again', ['a.txt'], branch, reuse)).resolves.toBe(true);
+
+    expect(await tipOf(made.localPath, `refs/heads/${branch}^`)).toBe(await tipOf(made.localPath, 'main'));
+    expect(await tipOf(made.remote, branch)).toBe(pushed);
+  });
+
+  it('pushRepoBranch takes --branch as a name in the clone, whatever origin holds under it', async () => {
+    const made = await fixture('local-explicit');
+    const pushed = await onOrigin(made, 'release/shared', 'x.txt');
+    await prepareExplicitBranch(made.localPath, 'release/shared', true);
+    await fs.writeFile(path.join(made.localPath, 'a.txt'), 'a');
+
+    await expect(pushRepoBranch(made.localPath, 'add a', ['a.txt'], 'release/shared', { explicitBranch: true, local: true })).resolves.toBe(true);
+
+    expect((await made.git.raw(['ls-tree', '--name-only', 'refs/heads/release/shared'])).trim().split('\n')).toEqual(['a.txt', 'teamai.yaml']);
+    expect(await tipOf(made.remote, 'release/shared')).toBe(pushed);
+  });
+
+  it.each([
+    ['keeps a record whose request the host says is open', 'D1', true, async () => true, true],
+    ['drops a record whose request the host says is closed, and its branch', 'D1', true, async () => false, false],
+    ['keeps a record when the host cannot say', 'D1', true, async () => { throw new Error('offline'); }, true],
+    ['keeps a record whose request was never opened while its branch can still open it', null, true, async () => false, true],
+    ['drops a record whose request was never opened once its branch is gone', null, false, async () => true, false],
+  ])('dropClosedPendingPushes %s', async (name, prUrl, hasBranch, reviewOpen, kept) => {
+    const { localPath, git } = await fixture(`local-record-${name.replaceAll(/\W+/g, '-')}`);
+
+    if (hasBranch) await git.branch([branch]);
+    const record = { branch, prUrl, createdAt: '2026-01-01T00:00:00.000Z', items: [] };
+
+    expect(await dropClosedPendingPushes(localPath, [record], reviewOpen)).toEqual(kept ? [record] : []);
+    expect(await heads(localPath)).toEqual(kept ? ['main', branch] : ['main']);
+  });
+
+  it.each([
+    ['pushes the branch where the provider reviews it on origin', false, 'https://review.example.test/1', true, true],
+    ['commits the branch in the clone alone where the provider reviews it unpushed, and deletes it once its request is open', true, 'https://review.example.test/D1', false, false],
+    ['keeps the local branch when its request could not be opened', true, null, false, true],
+  ])('autoPushViaMR %s', async (name, reviewsUnpushedBranch, prUrl, onOriginAfter, inCloneAfter) => {
+    const { remote, localPath, git } = await fixture(`local-mr-${name.replaceAll(/\W+/g, '-')}`);
+    const requests: unknown[] = [];
+
+    vi.spyOn(providers, 'getProvider').mockReturnValue({
+      name: 'fake',
+      reviewsUnpushedBranch,
+      parseRepoInput: () => ({ owner: 'team', repo: 'repo' }),
+      createPullRequest: async (opts: { source: string; unpushed?: boolean }) => {
+        requests.push({ unpushed: opts.unpushed, config: await git.show([`refs/heads/${opts.source}:teamai.yaml`]) });
+
+        if (!prUrl) throw new Error('host down');
+
+        return prUrl;
+      },
+    } as never);
+
+    const info = vi.spyOn((await import('@teamai/shared/log')).log, 'info').mockImplementation(() => {});
+    const told: unknown[] = [];
+
+    try {
+      await fs.writeFile(path.join(localPath, 'teamai.yaml'), 'team: changed\n');
+
+      await expect(autoPushViaMR(localPath, 'change', ['teamai.yaml'], { repo: 'team/repo' }, { repo: { remote, localPath }, username: 'member' }))
+        .resolves.toEqual(prUrl ? { pushed: true, prUrl } : { pushed: false });
+      told.push(...info.mock.calls.flat());
+    } finally {
+      vi.restoreAllMocks();
     }
 
-    const main = await tipOf('main');
-    await fs.writeFile(path.join(localPath, 'a.txt'), 'a2');
-
-    await expect(pushRepoBranch(localPath, 'again', ['a.txt'], branch, { reuseBranch: true, keepHistory: true })).resolves.toBe(true);
-
-    const pushed = await tipOf(branch);
-    expect((await origin.raw(['log', '-1', '--format=%P', pushed])).trim().split(' ')).toEqual(expected.map((parent) => (parent === 'tip' ? tip : main)));
-    // Rebuilt from the default branch: b.txt, which only the old tip held, is gone.
-    expect((await origin.raw(['diff', '--name-status', `main...${pushed}`])).trim()).toBe('A\ta.txt');
-    expect(await origin.show([`${pushed}:a.txt`])).toBe('a2');
-  });
-
-  it.each([
-    ['the tree origin already holds', { 'a.txt': 'a', 'b.txt': 'b' }, { keepHistory: true }, false],
-    ['a rebuild without keepHistory, whose force-push that origin refuses', { 'a.txt': 'a2' }, {}, expect.stringContaining('non-fast-forward')],
-  ])('leaves the branch as it was for %s', async (_, files, opts, outcome) => {
-    const { localPath, tipOf, tip } = await pushedBranch(`keep-history-unchanged-${Object.keys(opts).length}`);
-    for (const [file, text] of Object.entries(files)) await fs.writeFile(path.join(localPath, file), text);
-
-    const settled = await pushRepoBranch(localPath, 'again', Object.keys(files), branch, { reuseBranch: true, ...opts })
-      .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
-
-    expect(settled).toEqual(outcome);
-    expect(await tipOf(branch)).toBe(tip);
-  });
-
-  it.each([
-    ['a tip that holds the base', 'local-only', 'origin/main', ['tip']],
-    ['a tip and a base that diverged', 'local-only', 'origin/no-config', ['tip', 'base']],
-    ['unrelated histories', 'origin/teamai-reports', 'origin/main', ['tip', 'base']],
-  ])('keepingParents for %s', async (_, tipRef, baseRef, expected) => {
-    const git = createGit(clone);
-    const [tip, base] = await Promise.all([tipRef, baseRef].map(async (ref) => (await git.revparse([ref])).trim()));
-
-    expect(await keepingParents(git, tip, base)).toEqual(expected.map((parent) => (parent === 'tip' ? tip : base)));
+    const pushBranch = expect.stringMatching(/^teamai\/push\/member\//);
+    expect(told).toEqual(prUrl ? [] : [expect.stringMatching(/^The change is committed on local branch teamai\/push\/member\/\S+ of the team repo at \S+, and no revision was opened\. Rerun the command to retry\.$/)]);
+    expect(requests).toEqual([{ unpushed: reviewsUnpushedBranch || undefined, config: 'team: changed\n' }]);
+    expect(await heads(remote)).toEqual(onOriginAfter ? ['main', pushBranch] : ['main']);
+    expect(await heads(localPath)).toEqual(inCloneAfter ? ['main', pushBranch] : ['main']);
+    expect((await git.revparse(['--abbrev-ref', 'HEAD'])).trim()).toBe('main');
   });
 });
 

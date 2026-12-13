@@ -7,12 +7,12 @@ import { z } from 'zod';
 import { autoDetectInit, loadStateForScope, saveStateForScope } from './config.js';
 import { assertNotReadOnly } from './read-only.js';
 import {
-  createGit, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName,
+  createGit, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName, dropLocalBranch,
   resetToCleanMaster, isDedicatedRepoRoot, getDefaultBranch, getFileContentAtRev, getHeadCommit, hashObject, prepareExplicitBranch, readFileAtRev,
 } from './utils/git.js';
 import { reconcilePlacementRecords, dropClosedPendingPushes,
   findPendingForItem, isRecordedItem, partiallySelectedEntries, pendingNamespaceFor, planPushGroups, recordedNamespace,
-  prunePendingPushes, recordPendingPush, toPendingItems, type PushGroup,
+  prunePendingPushes, recordPendingPush, toPendingItems, type PushGroup, type ReviewOpen,
 } from './utils/pending-push.js';
 import { syncTeamUpdatesToLocal } from './utils/pre-push-sync.js';
 import { getProvider } from './providers/index.js';
@@ -431,45 +431,113 @@ async function warnKeptCopiesTheTeamChanged(
 
 /**
  * Advice for a push Phabricator refused as a rewrite, which it refuses unless an administrator allows it: only provider
- * phabricator adds commits to a branch instead. `localProvider` is the member's own `init --provider`, which outranks
+ * phabricator reviews a change without pushing its branch. `localProvider` is the member's own `init --provider`, which outranks
  * the team's.
  */
 export function logDangerousChangeHint(message: string, localProvider: string | undefined): void {
   if (!/DANGEROUS CHANGE|dangerous change protection/i.test(message)) return;
   const fix = localProvider ? 'Run `teamai init --provider phabricator` on this machine' : 'Set provider: phabricator in teamai.yaml';
 
-  log.info(`Phabricator refused rewriting the branch of an open review. ${fix}, so teamai adds commits to it instead, or ask an administrator to allow dangerous changes on the repository.`);
+  log.info(`Phabricator refused rewriting the branch of an open review. ${fix}, so teamai opens the review from a local branch and pushes none, or ask an administrator to allow dangerous changes on the repository.`);
+}
+
+type ReviewTeam = { repo: string; provider?: string };
+
+type ReviewClone = { repo: { remote: string; localPath: string }; provider?: string };
+
+/**
+ * Whether a team repo change is reviewed from a branch that stays in the clone. The one read of the capability:
+ * every flow that commits a review branch, opens its request or says where it went asks here.
+ */
+function reviewsUnpushedBranch(teamConfig: { provider?: string }, localConfig: { provider?: string }): boolean {
+  return getProvider(localConfig.provider ?? teamConfig.provider).reviewsUnpushedBranch === true;
+}
+
+/** `pushRepoBranch` for the team clone: commits the review branch, and pushes it unless the provider reviews it unpushed. */
+async function commitReviewBranch(
+  teamConfig: { provider?: string },
+  localConfig: ReviewClone,
+  message: string,
+  files: string[],
+  branchName: string,
+  opts: Omit<NonNullable<Parameters<typeof pushRepoBranch>[4]>, 'local'> = {},
+): Promise<boolean> {
+  const local = reviewsUnpushedBranch(teamConfig, localConfig);
+
+  return pushRepoBranch(localConfig.repo.localPath, message, files, branchName, local ? { ...opts, local } : opts);
+}
+
+/** What a flow reports once its change is on the review branch. */
+function reviewBranchReady(teamConfig: { provider?: string }, localConfig: { provider?: string }, branchName: string): string {
+  return reviewsUnpushedBranch(teamConfig, localConfig) ? `Committed on local branch ${branchName}` : `Pushed branch ${branchName}`;
+}
+
+/** The `owner/repo` a request is opened in, from the team's `repo` or else the clone's remote, and which of the two named it. */
+function reviewRepo(teamConfig: ReviewTeam, localConfig: ReviewClone) {
+  const provider = getProvider(localConfig.provider ?? teamConfig.provider);
+
+  const named = (input: string) => {
+    const { owner, repo } = provider.parseRepoInput(input);
+
+    return { repo: `${owner}/${repo}`, input };
+  };
+
+  try {
+    return named(teamConfig.repo);
+  } catch {
+    return named(localConfig.repo.remote);
+  }
+}
+
+/**
+ * How the open-PR records learn that a request is closed where its branch never reached origin: the host says whether
+ * the branch still has an open one, and throws when it cannot. Undefined where origin's branch answers.
+ */
+function unpushedReviewOpen(teamConfig: ReviewTeam, localConfig: ReviewClone): ReviewOpen | undefined {
+  const lookup = getProvider(localConfig.provider ?? teamConfig.provider).pullRequests;
+
+  if (!lookup || !reviewsUnpushedBranch(teamConfig, localConfig)) return undefined;
+
+  return async (branch) => await lookup.findOpen({
+    repo: reviewRepo(teamConfig, localConfig).repo,
+    source: branch,
+    target: await getDefaultBranch(localConfig.repo.localPath),
+    timeoutMs: 5000,
+  }) !== undefined;
 }
 
 /**
  * Create a PR/MR via the configured provider with standard error handling.
  * Returns the PR URL on success, or null if creation failed (branch is still pushed).
+ *
+ * Where the provider reviews an unpushed branch, the request is made from the clone's local branch, which is deleted
+ * once the request is open unless `keepLocalBranch` says a later run updates it; a failure leaves the branch in place.
+ * `pushed` names a branch its caller put on origin whatever the provider: a promotion, which other machines find there.
  */
 async function createPrWithFallback(
-  teamConfig: { repo: string; provider?: string; reviewers?: string[] },
-  localConfig: { repo: { remote: string; localPath: string }; provider?: string },
+  teamConfig: ReviewTeam & { reviewers?: string[] },
+  localConfig: ReviewClone,
   branchName: string,
   title: string,
   description: string,
-  opts: { spawnTimeoutMs?: number; reuseExisting?: boolean } = {},
+  opts: { spawnTimeoutMs?: number; reuseExisting?: boolean; keepLocalBranch?: boolean; pushed?: boolean } = {},
 ): Promise<string | null> {
   // A member's `init --provider` choice outranks the team's provider (#789).
   const provider = getProvider(localConfig.provider ?? teamConfig.provider);
+  // Left out, not false, where the branch is on origin: the request is asked for as it always was.
+  const unpushed = (!opts.pushed && reviewsUnpushedBranch(teamConfig, localConfig)) || undefined;
   const mrSpin = (await spinner('Creating Pull Request...')).start();
   let repoInput = teamConfig.repo;
 
   try {
-    let repoInfo;
-
-    try {
-      repoInfo = provider.parseRepoInput(teamConfig.repo);
-    } catch {
-      repoInfo = provider.parseRepoInput(localConfig.repo.remote);
-      repoInput = localConfig.repo.remote;
-    }
+    const { repo, input } = reviewRepo(teamConfig, localConfig);
+    repoInput = input;
 
     const targetBranch = await getDefaultBranch(localConfig.repo.localPath);
-    const repo = `${repoInfo.owner}/${repoInfo.repo}`;
+
+    const settle = async (): Promise<void> => {
+      if (unpushed && !opts.keepLocalBranch) await dropLocalBranch(localConfig.repo.localPath, branchName);
+    };
 
     if (opts.reuseExisting && provider.pullRequests) {
       const existing = await provider.pullRequests.findOpen({
@@ -480,11 +548,12 @@ async function createPrWithFallback(
         // A host whose request does not follow its branch is told about the push; elsewhere the push was the update.
         const updated = provider.updatePullRequest
           ? await provider.updatePullRequest({
-            repo, source: branchName, target: targetBranch, title, description, cwd: localConfig.repo.localPath, spawnTimeoutMs: opts.spawnTimeoutMs,
+            repo, source: branchName, target: targetBranch, title, description, cwd: localConfig.repo.localPath, spawnTimeoutMs: opts.spawnTimeoutMs, unpushed,
           })
           : existing;
 
         mrSpin.succeed(`Existing PR updated: ${updated}`);
+        await settle();
 
         return updated;
       }
@@ -499,14 +568,19 @@ async function createPrWithFallback(
       reviewers: teamConfig.reviewers?.length ? teamConfig.reviewers : undefined,
       cwd: localConfig.repo.localPath,
       spawnTimeoutMs: opts.spawnTimeoutMs,
+      unpushed,
     });
 
     mrSpin.succeed(`Pull Request created: ${prUrl}`);
+    await settle();
 
     return prUrl;
   } catch (e) {
     mrSpin.fail(`Failed to create PR: ${e instanceof Error ? e.message : String(e)}`);
-    log.info(`Branch ${branchName} has been pushed. You can create a PR manually.`);
+
+    log.info(unpushed
+      ? `The change is committed on local branch ${branchName} of the team repo at ${localConfig.repo.localPath}, and no revision was opened. Rerun the command to retry.`
+      : `Branch ${branchName} has been pushed. You can create a PR manually.`);
 
     if (localConfig.provider === 'git') {
       log.info('This machine uses provider git (teamai init --provider git), which does not create pull/merge requests.');
@@ -570,7 +644,7 @@ function providerOpensPullRequests(
   return false;
 }
 
-export { createPrWithFallback, providerOpensPullRequests };
+export { commitReviewBranch, createPrWithFallback, providerOpensPullRequests, reviewBranchReady, reviewsUnpushedBranch };
 
 type PushRepoStatus = {
   conflicted?: string[];
@@ -1036,7 +1110,7 @@ async function pushGroup(args: {
     // Check the explicit destination out before copying the resources: a
     // checkout afterwards would collide with a version the branch already
     // holds, and with the payload already written onto the default branch.
-    if (branch && !reuse) await prepareExplicitBranch(localConfig.repo.localPath, branch);
+    if (branch && !reuse) await prepareExplicitBranch(localConfig.repo.localPath, branch, reviewsUnpushedBranch(teamConfig, localConfig));
 
     for (const item of items) {
       const handler = getHandler(item.type);
@@ -1098,16 +1172,15 @@ async function pushGroup(args: {
     // PR to reuse; a reuse group keeps its recorded branch.
     const provider = getProvider(localConfig.provider ?? teamConfig.provider);
 
-    const reuseOptions = provider.keepsBranchHistory ? { reuseBranch: true, keepHistory: true } : { reuseBranch: true };
-
     const pushOptions = reuse
-      ? reuseOptions
+      ? { reuseBranch: true }
       : branch
         ? { reuseBranch: false, explicitBranch: true }
         : { reuseBranch: false };
 
-    const hasChanges = await pushRepoBranch(
-      localConfig.repo.localPath,
+    const hasChanges = await commitReviewBranch(
+      teamConfig,
+      localConfig,
       commitMsg,
       gitFiles,
       branchName,
@@ -1139,7 +1212,7 @@ async function pushGroup(args: {
       // A request that does not follow its branch misses a push when the run that made it was cut short before the
       // update: bring it up to the branch, which costs one lookup when it already is.
       if (reuse?.prUrl && provider.updatePullRequest) {
-        await createPrWithFallback(teamConfig, localConfig, branchName, commitMsg, description, { reuseExisting: true });
+        await createPrWithFallback(teamConfig, localConfig, branchName, commitMsg, description, { reuseExisting: true, keepLocalBranch: true });
       }
 
       return 'nochange';
@@ -1147,7 +1220,7 @@ async function pushGroup(args: {
 
     pushSpin.succeed(
       hasChanges
-        ? `Pushed branch ${branchName}`
+        ? reviewBranchReady(teamConfig, localConfig, branchName)
         : `No new changes; retrying PR creation for ${branchName}`,
     );
 
@@ -1173,7 +1246,7 @@ async function pushGroup(args: {
         commitMsg,
         description,
         // A recorded request on a host where it does not follow the branch is found again and updated.
-        { reuseExisting: branch !== undefined || Boolean(reuse?.prUrl) },
+        { reuseExisting: branch !== undefined || Boolean(reuse?.prUrl), keepLocalBranch: true },
       );
 
       if (!prUrl) {
@@ -2235,7 +2308,8 @@ async function pushCore(
   // are dropped first; the scan-presence rule needs the scan and runs after it.
   const pushState = await loadStateForScope(localConfig);
   const recordedPushes = pushState.pendingPushes ?? [];
-  const openPushes = await dropClosedPendingPushes(localConfig.repo.localPath, recordedPushes);
+  const reviewOpen = unpushedReviewOpen(teamConfig, localConfig);
+  const openPushes = await dropClosedPendingPushes(localConfig.repo.localPath, recordedPushes, reviewOpen);
 
   // The copy `--skill` names. The skills scan leaves its outcome to --skill below.
   const requestedSkill = options.skill ? resolveRequestedSkill(options.skill) : undefined;
@@ -2591,6 +2665,7 @@ async function pushCore(
     localConfig.repo.localPath,
     openPushes,
     fullScan,
+    reviewOpen,
   );
 
   pushState.pendingPushes = pruned.pending;
@@ -3123,10 +3198,11 @@ async function pushTeamConfigOnly(
   try {
     // The config edit is already in the working tree; preparation carries it
     // across the checkout to an existing destination.
-    if (options.branch) await prepareExplicitBranch(localConfig.repo.localPath, branchName);
+    if (options.branch) await prepareExplicitBranch(localConfig.repo.localPath, branchName, reviewsUnpushedBranch(teamConfig, localConfig));
 
-    const hasChanges = await pushRepoBranch(
-      localConfig.repo.localPath,
+    const hasChanges = await commitReviewBranch(
+      teamConfig,
+      localConfig,
       commitMsg,
       ['teamai.yaml'],
       branchName,
@@ -3139,7 +3215,7 @@ async function pushTeamConfigOnly(
       return;
     }
 
-    pushSpin.succeed(`Pushed branch ${branchName}`);
+    pushSpin.succeed(reviewBranchReady(teamConfig, localConfig, branchName));
 
     const prUrl = await createPrWithFallback(
       teamConfig,
@@ -3147,7 +3223,8 @@ async function pushTeamConfigOnly(
       branchName,
       commitMsg,
       'Updated team config (teamai.yaml)',
-      { reuseExisting: options.branch !== undefined },
+      // A named destination is extended by a later push, so it outlives this one.
+      { reuseExisting: options.branch !== undefined, keepLocalBranch: options.branch !== undefined },
     );
 
     if (!prUrl) {

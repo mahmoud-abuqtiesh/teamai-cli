@@ -6,8 +6,8 @@
  *   fetch origin/<default>         → the base the pull request is built on
  *   placementAt that base          → no symlink on the way, a benchmark task belongs to a suite; same bytes = no change
  *   blob → temp index → commit     → the base's tree with only the destination changed
- *   push <commit>:<branch>         → a new branch, or the --branch of an open pull request, force-pushed with a lease
- *                                    (on top of its tip where the host refuses rewrites); any other branch origin has is refused
+ *   push <commit>:<branch>         → a new branch, or the --branch of an open pull request, force-pushed with a lease;
+ *                                    any other branch origin has is refused
  *   open or update the PR          → push's pull request code; an open one of that branch is updated in place
  *
  * The commit is built with git's plumbing in a temporary index, so the clone's files, index and HEAD stay as they
@@ -22,12 +22,12 @@ import path from 'node:path';
 import { BENCHMARK_NAME } from './benchmark/terms.js';
 import { autoDetectInit } from './config.js';
 import { getProvider, providerForRemote } from './providers/registry.js';
-import { createPrWithFallback, logDangerousChangeHint } from './push.js';
+import { createPrWithFallback, logDangerousChangeHint, reviewsUnpushedBranch } from './push.js';
 import { isPlaceableType } from './push-namespaces.js';
 import { assertNotReadOnly } from './read-only.js';
 import { getDataHome, SYNC_LOCK_FILENAME, type GlobalOptions } from './types.js';
 import { acquireLock, releaseLock } from './update.js';
-import { createGit, generateBranchName, getConfiguredRemoteUrl, getDefaultBranch, isDedicatedRepoRoot, keepingParents } from './utils/git.js';
+import { createGit, generateBranchName, getConfiguredRemoteUrl, getDefaultBranch, isDedicatedRepoRoot } from './utils/git.js';
 import { withoutGitRepositoryEnv } from './utils/git-env.js';
 import { log, spinner } from '@teamai/shared/log';
 
@@ -150,7 +150,7 @@ export async function pushFile(options: GlobalOptions & PushFileOptions, result?
 
     const pushed = await proposeFile({
       source, isExecutable: (stat.mode & 0o111) !== 0, destination, teamRoot, branch: options.branch, dryRun: options.dryRun === true, username: localConfig.username,
-      keepsHistory: provider.keepsBranchHistory === true, localProvider: localConfig.provider,
+      localProvider: localConfig.provider, local: reviewsUnpushedBranch(teamConfig, localConfig),
     });
 
     if (pushed.kind === 'stopped') return;
@@ -179,12 +179,13 @@ export async function pushFile(options: GlobalOptions & PushFileOptions, result?
 /**
  * Builds and pushes the commit that changes only the destination against the team repo's default branch on its remote,
  * once `placementAt` accepts the destination in that branch's tree. A `branch` that origin already has is rebuilt only
- * when it has an open pull request, force-pushed with a lease on the tip it had, so that request shows the new file; with
- * `keepsHistory` the rebuild is a commit on top of that tip instead. A new file is executable when the local file is.
+ * when it has an open pull request, force-pushed with a lease on the tip it had, so that request shows the new file. A new
+ * file is executable when the local file is.
+ * With `local` the commit becomes a branch of the clone and origin is asked nothing about `branch`.
  */
-async function proposeFile({ source, isExecutable, destination, teamRoot, branch: requested, dryRun, username, keepsHistory, localProvider }: {
+async function proposeFile({ source, isExecutable, destination, teamRoot, branch: requested, dryRun, username, localProvider, local }: {
   source: string; isExecutable: boolean; destination: Destination; teamRoot: string; branch?: string; dryRun: boolean; username: string;
-  keepsHistory: boolean; localProvider?: string;
+  localProvider?: string; local: boolean;
 }): Promise<Pushed> {
   const { teamPath } = destination;
   // In single-repo mode the team root is .teamai/ of the project repo, so a team path sits under that prefix in its
@@ -253,8 +254,8 @@ async function proposeFile({ source, isExecutable, destination, teamRoot, branch
   const title = `[teamai] ${existing ? 'Update' : 'Add'} ${teamPath} from ${username}`;
   // Rebuilding a branch replaces its commits, so only the branch of an open pull request is rebuilt: that request is
   // what the rebuild updates. When the host cannot say, the branch is left alone too.
-  const [tip] = (await git.raw(['ls-remote', 'origin', `refs/heads/${branch}`])).trim().split(/\s+/);
-  const updated = tip ? await openRequestOf(top, { branch, target: defaultBranch }) : undefined;
+  const [tip] = local ? [] : (await git.raw(['ls-remote', 'origin', `refs/heads/${branch}`])).trim().split(/\s+/);
+  const updated = tip || (local && requested) ? await openRequestOf(top, { branch, target: defaultBranch }) : undefined;
 
   if (tip && updated === undefined) {
     refuse(`--branch ${branch} already exists on origin and teamai found no open pull request of it, so it is not rebuilt. Name a new branch, or the branch of your open pull request.`, 2);
@@ -273,19 +274,16 @@ async function proposeFile({ source, isExecutable, destination, teamRoot, branch
 
     await indexed(['read-tree', base]);
     await indexed(['update-index', '--add', '--cacheinfo', `${existing?.mode ?? (isExecutable ? '100755' : '100644')},${blob},${prefix}${teamPath}`]);
-    // A host that refuses rewrites gets the rebuild on top of the branch's tip instead of in its place, so the tip's
-    // objects must be here, which a clone that did not push it lacks.
-    const appending = tip !== undefined && tip !== '' && keepsHistory;
-
-    if (appending) await git.fetch(['--no-tags', 'origin', `refs/heads/${branch}`]);
-    const parents = appending ? await keepingParents(git, tip, base) : [base];
-    const commit = (await git.raw(['commit-tree', await indexed(['write-tree']), ...parents.flatMap((p) => ['-p', p]), '-m', title])).trim();
+    const commit = (await git.raw(['commit-tree', await indexed(['write-tree']), '-p', base, '-m', title])).trim();
     const pushSpin = (await spinner(`Pushing ${teamPath}...`)).start();
 
     try {
-      const lease = tip && !appending ? [`--force-with-lease=refs/heads/${branch}:${tip}`] : [];
-      await git.push([...lease, 'origin', `${commit}:refs/heads/${branch}`]);
-      pushSpin.succeed(`Pushed branch ${branch}`);
+      const lease = tip ? [`--force-with-lease=refs/heads/${branch}:${tip}`] : [];
+
+      if (local) await git.raw(['update-ref', `refs/heads/${branch}`, commit]);
+      else await git.push([...lease, 'origin', `${commit}:refs/heads/${branch}`]);
+
+      pushSpin.succeed(local ? `Committed on local branch ${branch}` : `Pushed branch ${branch}`);
 
       return { kind: 'pushed', branch, title, updated };
     } catch (error) {

@@ -98,7 +98,7 @@ async function publish(
 
       // The artifact is already durable on origin. Keep the marker, and use the existing manual-PR recovery instead
       // of generating it again.
-      return { target: relativePath, exit_code: await createPrWithFallback(teamConfig, checkoutConfig, branch, message, description) ? 0 : 1 };
+      return { target: relativePath, exit_code: await createPrWithFallback(teamConfig, checkoutConfig, branch, message, description, { pushed: true }) ? 0 : 1 };
     }, { requireFreshBase: true });
   });
 }

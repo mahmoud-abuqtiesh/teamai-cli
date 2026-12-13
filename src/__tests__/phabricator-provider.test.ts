@@ -524,6 +524,36 @@ describe('Phabricator revisions', () => {
     expect(server.steps().indexOf('local:commits')).toBeGreaterThan(server.steps().indexOf('differential.revision.edit'));
   });
 
+  it('reads an unpushed branch from the checkout alone: opens its revision, updates it at a new commit, and sends nothing at the same head', async () => {
+    const { work, origin, mergeBase, head } = branchRepos({ 'README.md': 'shared\n' }, { 'review.md': '# Review\n' });
+    const unpushed = { ...prOptions(work), unpushed: true };
+    const branchDiff = (at: string) => ({ revisions: [revision(50)], diffs: [diff(12, 50, [['branch', BRANCH], ['onto', 'main']], at)], changes: [textChange] });
+    const localCommits = (server: ReturnType<typeof phorge>) => Object.keys(z.record(z.string(), z.unknown()).parse(JSON.parse(server.params('local:commits')?.data ?? '{}')));
+    git(origin, 'update-ref', '-d', `refs/heads/${BRANCH}`);
+
+    const opened = phorge({ changes: [textChange] });
+    await expect(provider.createPullRequest(unpushed)).resolves.toBe(`${BASE}/D50`);
+    expect(opened.params('differential.createrawdiff')?.diff).toContain('review.md');
+    expect(opened.params('differential.createrawdiff')?.diff).not.toContain('main-only.txt');
+    expect(opened.params('differential.creatediff')).toMatchObject({ branch: BRANCH, sourceControlBaseRevision: mergeBase });
+    expect(localCommits(opened)).toEqual([head]);
+
+    const next = commitFiles(work, { 'more.md': 'more\n' }, 'more');
+    const updated = phorge(branchDiff(head));
+    await expect(provider.updatePullRequest(unpushed)).resolves.toBe(`${BASE}/D50`);
+    expect(updated.params('differential.revision.edit')).toEqual({ objectIdentifier: 'PHID-DREV-50', transactions: [{ type: 'update', value: 'PHID-DIFF-12' }] });
+    expect(updated.params('differential.creatediff')).toMatchObject({ sourceControlBaseRevision: mergeBase });
+    expect(localCommits(updated)).toEqual([next, head]);
+
+    const unchanged = phorge(branchDiff(next));
+    await expect(provider.updatePullRequest(unpushed)).resolves.toBe(`${BASE}/D50`);
+    expect(unchanged.steps()).not.toContain('differential.createrawdiff');
+
+    await expect(provider.createPullRequest({ ...unpushed, source: 'teamai/absent' })).rejects.toThrow(/has no branch teamai\/absent/);
+    await expect(provider.createPullRequest({ ...unpushed, cwd: undefined })).rejects.toThrow(/needs the checkout that holds it/);
+    expect(git(origin, 'for-each-ref', '--format=%(refname)', 'refs/heads')).toBe('refs/heads/main');
+  });
+
   it('opens a revision without a test plan where an administrator turned the field off', async () => {
     const { work } = branchRepos({ 'README.md': 'shared\n' }, { 'review.md': '# Review\n' });
 

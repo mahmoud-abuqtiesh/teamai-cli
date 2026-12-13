@@ -30,6 +30,7 @@ const pushMocks = vi.hoisted(() => ({
   providerOpensPullRequests: vi.fn().mockReturnValue(true),
 }));
 vi.mock('../push.js', () => ({
+  commitReviewBranch: (_team: unknown, local: { repo: { localPath: string } }, ...rest: unknown[]) => gitMocks.pushRepoBranch(local.repo.localPath, ...rest),
   createPrWithFallback: pushMocks.createPrWithFallback,
   filterExistingTopLevelPaths: vi.fn(),
   providerOpensPullRequests: pushMocks.providerOpensPullRequests,

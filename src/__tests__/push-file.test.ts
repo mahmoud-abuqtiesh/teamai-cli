@@ -43,9 +43,10 @@ afterEach(async () => {
 
 describe('pushFile --branch of an open request on an origin that refuses rewrites', () => {
   it.each([
-    ['phabricator', 'appends the rebuild on top of the branch tip', true],
-    ['github', 'is refused: the rebuild in place of the tip is a force-push', false],
-  ])('provider %s %s', async (provider, _, appended) => {
+    // createPrWithFallback, which deletes the local branch once the request is updated, is replaced above.
+    ['phabricator', 'rebuilds it on a branch of the clone and pushes nothing', { local: 'v2', completed: true, exitCode: undefined }],
+    ['github', 'is refused: the rebuild in place of the tip is a force-push', { local: '', completed: false, exitCode: 1 }],
+  ])('provider %s %s', async (provider, _, expected) => {
     const origin = path.join(root, 'team.git');
     const seed = path.join(root, 'seed');
     const clone = path.join(root, 'clone');
@@ -81,15 +82,13 @@ describe('pushFile --branch of an open request on an origin that refuses rewrite
 
     await pushFile({ file, path: 'scorers/review.md', branch: 'tasks/review' }, result);
 
-    const after = git(origin, 'rev-parse', 'tasks/review');
+    const built = git(clone, 'for-each-ref', '--format=%(objectname)', 'refs/heads/tasks/review');
     expect({
-      parents: git(origin, 'log', '-1', '--format=%P', after),
-      change: git(origin, 'diff', '--name-status', `main...${after}`),
-      bytes: git(origin, 'show', `${after}:scorers/review.md`),
+      origin: git(origin, 'rev-parse', 'tasks/review'),
+      parents: built && git(clone, 'log', '-1', '--format=%P', built),
+      local: built && git(clone, 'show', `${built}:scorers/review.md`),
       completed: result.completed,
       exitCode: process.exitCode,
-    }).toEqual(appended
-      ? { parents: tip, change: 'A\tscorers/review.md', bytes: 'v2', completed: true, exitCode: undefined }
-      : { parents: main, change: 'A\tscorers/review.md', bytes: 'v1', completed: false, exitCode: 1 });
+    }).toEqual({ origin: tip, parents: built && main, ...expected });
   });
 });

@@ -1094,8 +1094,8 @@ export async function autoPushTeamRepo(repoPath: string, message: string, files:
 }
 
 /**
- * What `autoPushViaMR` did: nothing pushed (nothing to commit, or the push failed, which it logged), or a branch pushed
- * with the MR/PR it opened, null when none could be opened.
+ * What `autoPushViaMR` did: nothing pushed (nothing to commit, the push failed, which it logged, or a branch that stays
+ * local got no request), or a branch pushed with the MR/PR it opened, null when none could be opened.
  */
 export type MrPush = { pushed: false } | { pushed: true; prUrl: string | null };
 
@@ -1113,16 +1113,15 @@ export async function autoPushViaMR(
   opts: { initPush?: boolean } = {},
 ): Promise<MrPush> {
   try {
+    const { createPrWithFallback, commitReviewBranch, reviewsUnpushedBranch } = await import('../push.js');
     const branchName = await unusedBranchName(repoPath, localConfig.username);
-    const pushed = await pushRepoBranch(repoPath, message, files, branchName, { initPush: opts.initPush });
+    const pushed = await commitReviewBranch(teamConfig, localConfig, message, files, branchName, { initPush: opts.initPush });
 
     if (!pushed) {
       log.debug('[git] autoPushViaMR: nothing to commit');
 
       return { pushed: false };
     }
-
-    const { createPrWithFallback } = await import('../push.js');
 
     const prUrl = await createPrWithFallback(
       teamConfig, localConfig, branchName, message, message,
@@ -1131,7 +1130,7 @@ export async function autoPushViaMR(
 
     await checkoutMaster(repoPath);
 
-    return { pushed: true, prUrl };
+    return prUrl === null && reviewsUnpushedBranch(teamConfig, localConfig) ? { pushed: false } : { pushed: true, prUrl };
   } catch (err) {
     DetachedTeamRepoError.rethrow(err);
     log.warn(`[git] autoPushViaMR failed (non-blocking): ${err instanceof Error ? err.message : String(err)}`);
@@ -1220,6 +1219,11 @@ export async function remoteBranchExists(
  * and extended, or, when only origin has it, created from origin's tip, instead
  * of `checkout -b` failing because the branch already exists.
  *
+ * With `opts.local`, the branch stays in the clone, for a host that reviews a
+ * diff uploaded to it: nothing is pushed to origin or read from it for the
+ * branch. A reused branch that already holds the rebuilt tree is put back on
+ * its tip, which its open request has recorded, and the function returns false.
+ *
  * The fetch and the push run under the block timeout (see
  * {@link createGitWithBlockTimeout}); `opts.initPush`, used by init, puts the
  * local steps under it too.
@@ -1229,18 +1233,24 @@ export async function pushRepoBranch(
   message: string,
   files: string[],
   branchName: string,
-  opts: { reuseBranch?: boolean; initPush?: boolean; explicitBranch?: boolean; keepHistory?: boolean } = {},
+  opts: { reuseBranch?: boolean; initPush?: boolean; explicitBranch?: boolean; local?: boolean } = {},
 ): Promise<boolean> {
   const git = opts.initPush ? createGitWithBlockTimeout(localPath) : createGit(localPath);
   const remote = createGitWithBlockTimeout(localPath);
   await assertAttachedTeamRepo(git, localPath);
+  let previousTip = '';
 
   if (opts.reuseBranch) {
-    // Fetch so the tree comparison below can see the remote branch's content.
-    try {
-      await remote.fetch(['--progress', 'origin', branchName]);
-    } catch (e) {
-      log.debug(`Could not fetch ${branchName}: ${e instanceof Error ? e.message : String(e)}`);
+    if (opts.local) {
+      // Read before -B below resets the branch: this tip is what its open request has recorded.
+      previousTip = (await git.revparse(['--verify', `refs/heads/${branchName}`]).catch(() => '')).trim();
+    } else {
+      // Fetch so the tree comparison below can see the remote branch's content.
+      try {
+        await remote.fetch(['--progress', 'origin', branchName]);
+      } catch (e) {
+        log.debug(`Could not fetch ${branchName}: ${e instanceof Error ? e.message : String(e)}`);
+      }
     }
 
     // -B resets a leftover local branch of the same name onto the default branch.
@@ -1251,7 +1261,7 @@ export async function pushRepoBranch(
     // across a checkout. The fallback keeps direct callers working.
     const current = (await git.revparse(['--abbrev-ref', 'HEAD'])).trim();
 
-    if (current !== branchName) await checkoutExplicitBranch(git, remote, localPath, branchName);
+    if (current !== branchName) await checkoutExplicitBranch(git, remote, localPath, branchName, opts.local);
   } else {
     // Create and switch to new branch
     await git.checkoutLocalBranch(branchName);
@@ -1264,7 +1274,7 @@ export async function pushRepoBranch(
   if (status.staged.length === 0) {
     // A destination from an earlier push keeps its unpushed commit: publish it
     // instead of deleting the branch as a generated one is (#1827).
-    if (opts.explicitBranch) return settleExplicitWithoutCommit(git, remote, localPath, branchName);
+    if (opts.explicitBranch) return settleExplicitWithoutCommit(git, remote, localPath, branchName, opts.local);
 
     // checkout would otherwise carry unmatched copied files back to the
     // default branch as unstaged/untracked changes (#331).
@@ -1272,7 +1282,7 @@ export async function pushRepoBranch(
     await git.clean('f', ['-d']);
     const defaultBranch = await getDefaultBranch(localPath);
     log.debug(`Nothing to commit, switching back to ${defaultBranch}`);
-    await leaveAndDeletePushBranch(git, defaultBranch, branchName);
+    await leaveAndDeletePushBranch(git, defaultBranch, branchName, previousTip);
 
     return false;
   }
@@ -1281,13 +1291,13 @@ export async function pushRepoBranch(
   const diffOutput = await git.diff(['--cached', '--unified=0']);
 
   if (isMetadataOnlyDiff(diffOutput)) {
-    if (opts.explicitBranch) return settleExplicitWithoutCommit(git, remote, localPath, branchName);
+    if (opts.explicitBranch) return settleExplicitWithoutCommit(git, remote, localPath, branchName, opts.local);
 
     await git.reset(['--hard', 'HEAD']);
     await git.clean('f', ['-d']);
     const defaultBranch = await getDefaultBranch(localPath);
     log.debug(`Only metadata/timestamp changes detected, switching back to ${defaultBranch}`);
-    await leaveAndDeletePushBranch(git, defaultBranch, branchName);
+    await leaveAndDeletePushBranch(git, defaultBranch, branchName, previousTip);
 
     return false;
   }
@@ -1299,27 +1309,22 @@ export async function pushRepoBranch(
   if (opts.reuseBranch) {
     // Re-running push with no real change would otherwise force-push an
     // identical tree under a new commit sha, spamming the open PR.
-    if (await treeMatchesRemoteBranch(git, branchName)) {
-      log.debug(`Remote branch ${branchName} already holds this tree, skipping force-push`);
+    if (await branchTreeMatches(git, branchName, opts.local ? previousTip : `refs/remotes/origin/${branchName}`)) {
+      log.debug(`Branch ${branchName} already holds this tree, skipping the update`);
       const defaultBranch = await getDefaultBranch(localPath);
-      await leaveAndDeletePushBranch(git, defaultBranch, branchName);
+      await leaveAndDeletePushBranch(git, defaultBranch, branchName, previousTip);
 
       return false;
     }
 
-    if (opts.keepHistory) {
-      await stackOnRemoteTip(git, branchName, message);
-      await remote.push(['--progress', '-u', 'origin', branchName]);
-
-      return true;
-    }
+    if (opts.local) return true;
 
     await remote.push(['--progress', '--force-with-lease', '-u', 'origin', branchName]);
 
     return true;
   }
 
-  await remote.push(['--progress', '-u', 'origin', branchName]);
+  if (!opts.local) await remote.push(['--progress', '-u', 'origin', branchName]);
 
   return true;
 }
@@ -1329,13 +1334,14 @@ export async function pushRepoBranch(
  * already exist from an earlier push. A local branch is reused as it is, so an
  * unpushed commit on it survives. One only origin has is fetched and created
  * from origin's tip, so the new commit is a fast-forward. Only a destination
- * with neither is created fresh.
+ * with neither is created fresh. With `local`, origin is not asked.
  */
 async function checkoutExplicitBranch(
   git: SimpleGit,
   remote: SimpleGit,
   localPath: string,
   branchName: string,
+  local = false,
 ): Promise<void> {
   const localBranches: readonly string[] = await git.branchLocal().then(
     (summary) => summary.all,
@@ -1348,7 +1354,7 @@ async function checkoutExplicitBranch(
     return;
   }
 
-  if (await remoteBranchExists(localPath, branchName)) {
+  if (!local && await remoteBranchExists(localPath, branchName)) {
     try {
       await remote.fetch(['--progress', 'origin', branchName]);
     } catch (e) {
@@ -1372,9 +1378,10 @@ const MERGED_SHARED_FILES = ['teamai.yaml', 'env/env.yaml'] as const;
  * local destination out (fast-forwarding it when it has no unpushed commit, or
  * rebasing those commits onto origin's tip), and creates a missing local branch
  * from origin. Runs with a clean working tree: the resources are copied after
- * this, so switching branches cannot collide with them.
+ * this, so switching branches cannot collide with them. With `local`, the
+ * destination is a branch of the clone only: origin is neither fetched nor read.
  */
-export async function prepareExplicitBranch(localPath: string, branchName: string): Promise<void> {
+export async function prepareExplicitBranch(localPath: string, branchName: string, local = false): Promise<void> {
   const git = createGit(localPath);
   const remote = createGitWithBlockTimeout(localPath);
 
@@ -1383,16 +1390,18 @@ export async function prepareExplicitBranch(localPath: string, branchName: strin
     (): string[] => [],
   );
 
-  try {
-    await remote.fetch(['--progress', 'origin', branchName]);
-  } catch (e) {
-    log.debug(`Could not fetch ${branchName}: ${e instanceof Error ? e.message : String(e)}`);
+  if (!local) {
+    try {
+      await remote.fetch(['--progress', 'origin', branchName]);
+    } catch (e) {
+      log.debug(`Could not fetch ${branchName}: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
 
   const localRef = `refs/heads/${branchName}`;
   const originRef = `refs/remotes/origin/${branchName}`;
   const localExists = localBranches.includes(branchName);
-  const originExists = await git.revparse(['--verify', `${originRef}^{commit}`]).then(() => true, () => false);
+  const originExists = !local && await git.revparse(['--verify', `${originRef}^{commit}`]).then(() => true, () => false);
 
   const [behind, ahead] = localExists && originExists
     ? (await git.raw(['rev-list', '--left-right', '--count', `${originRef}...${localRef}`]))
@@ -1615,12 +1624,14 @@ async function branchHasUnpublishedCommits(git: SimpleGit): Promise<boolean> {
  * nothing new to commit. The branch may still carry a commit an earlier push
  * could not publish: push it and report the push. Otherwise return to the
  * default branch and report no change — never delete the destination.
+ * With `local`, such a commit is reported for its request and nothing is pushed.
  */
 async function settleExplicitWithoutCommit(
   git: SimpleGit,
   remote: SimpleGit,
   localPath: string,
   branchName: string,
+  local = false,
 ): Promise<boolean> {
   // Metadata-only edits are not committed; drop them before publishing what the
   // branch already holds.
@@ -1628,7 +1639,7 @@ async function settleExplicitWithoutCommit(
   await git.clean('f', ['-d']);
 
   if (await branchHasUnpublishedCommits(git)) {
-    await remote.push(['--progress', '-u', 'origin', branchName]);
+    if (!local) await remote.push(['--progress', '-u', 'origin', branchName]);
 
     return true;
   }
@@ -1643,38 +1654,14 @@ async function settleExplicitWithoutCommit(
 }
 
 /**
- * Moves the branch at HEAD, rebuilt on the default branch, onto a commit of the same tree on top of the tip origin has,
- * so pushing it is a fast-forward a host refusing rewrites accepts. A branch origin lacks is left as it is.
+ * Compare the tree of the currently checked-out branch with the tree of
+ * `other`: its remote counterpart, or the tip a local review branch had.
+ * Returns false when `other` is unknown locally.
  */
-async function stackOnRemoteTip(git: SimpleGit, branchName: string, message: string): Promise<void> {
-  const tip = (await git.revparse([`refs/remotes/origin/${branchName}`]).catch(() => '')).trim();
-
-  if (!tip) return;
-
-  const parents = await keepingParents(git, tip, (await git.revparse(['HEAD^'])).trim());
-  const commit = (await git.raw(['commit-tree', 'HEAD^{tree}', ...parents.flatMap((p) => ['-p', p]), '-m', message])).trim();
-  await git.reset(['--soft', commit]);
-}
-
-/**
- * The parents of a commit that rebuilds a branch on `base` without rewriting it: its old `tip`, then `base` unless the
- * tip already holds it, so the branch still diffs against `base` alone.
- */
-export async function keepingParents(git: SimpleGit, tip: string, base: string): Promise<string[]> {
-  // simple-git resolves a failing `--is-ancestor` that prints nothing, so the merge base is compared instead.
-  const shared = (await git.raw(['merge-base', base, tip]).catch(() => '')).trim();
-
-  return shared === base ? [tip] : [tip, base];
-}
-
-/**
- * Compare the tree of the currently checked-out branch with the tree of its
- * remote counterpart. Returns false when the remote ref is unknown locally.
- */
-async function treeMatchesRemoteBranch(git: SimpleGit, branchName: string): Promise<boolean> {
+async function branchTreeMatches(git: SimpleGit, branchName: string, other: string): Promise<boolean> {
   try {
     const local = (await git.revparse([`${branchName}^{tree}`])).trim();
-    const remote = (await git.revparse([`refs/remotes/origin/${branchName}^{tree}`])).trim();
+    const remote = (await git.revparse([`${other}^{tree}`])).trim();
 
     return local.length > 0 && local === remote;
   } catch {
@@ -1719,12 +1706,23 @@ async function switchToDefaultBranch(git: SimpleGit, defaultBranch: string): Pro
  * skipped: `git branch -D branchName` refuses to drop the currently checked-out
  * branch and would throw an uncaught git error out of the caller. The stray
  * branch self-heals via resetToCleanMaster on the next run.
+ *
+ * With `keepAt`, the tip a local review branch had before it was rebuilt, the
+ * branch is put back on that tip and kept.
  */
 async function leaveAndDeletePushBranch(
   git: SimpleGit,
   defaultBranch: string,
   branchName: string,
+  keepAt = '',
 ): Promise<void> {
+  if (keepAt) {
+    await git.reset(['--hard', keepAt]);
+    await switchToDefaultBranch(git, defaultBranch);
+
+    return;
+  }
+
   const switched = await switchToDefaultBranch(git, defaultBranch);
 
   if (!switched) {
@@ -1749,6 +1747,18 @@ export async function checkoutMaster(localPath: string): Promise<void> {
   await assertAttachedTeamRepo(git, localPath);
   const defaultBranch = await getDefaultBranch(localPath);
   await switchToDefaultBranch(git, defaultBranch);
+}
+
+/** Deletes a branch of the clone that nothing reads again, leaving it for the default branch first. Best effort. */
+export async function dropLocalBranch(localPath: string, branchName: string): Promise<void> {
+  try {
+    const git = createGit(localPath);
+
+    if ((await git.revparse(['--abbrev-ref', 'HEAD'])).trim() === branchName) await checkoutMaster(localPath);
+    await git.raw(['branch', '-D', branchName]);
+  } catch (e) {
+    log.debug(`Could not delete local branch ${branchName}: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 /** Where every generated review branch lives on origin. */

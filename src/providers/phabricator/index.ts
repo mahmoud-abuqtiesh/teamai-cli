@@ -21,8 +21,8 @@ const MISSING_REPOSITORY = /No repository "[^"]*" exists|fatal: repository '[^']
 export class PhabricatorProvider implements GitProvider {
   readonly name = 'phabricator';
   readonly pullRequests: PullRequestLookup = { findOpen: phabricatorFindOpenRevision, history: phabricatorRevisionHistory };
-  /** Diffusion refuses a push that rewrites a branch unless an administrator allows dangerous changes. */
-  readonly keepsBranchHistory = true;
+  /** Differential reviews the diff uploaded to it, as `arc diff` uploads one from a branch origin never gets. */
+  readonly reviewsUnpushedBranch = true;
   private readonly transport = new GenericGitProvider();
 
   parseRepoInput(input: string): RepoInfo {

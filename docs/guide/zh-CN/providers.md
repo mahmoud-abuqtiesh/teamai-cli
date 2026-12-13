@@ -353,7 +353,7 @@ TeamAI 会通过 `PHABRICATOR_URL`（如已设置）访问该 host 的实例，�
 Diffusion 必须列出成员克隆所用的 SSH URL：将 `diffusion.ssh-host`（以及 `diffusion.ssh-port`）设为该 host，或把该 URL 添加为可读的自定义 URI。
 
 `teamai push` 发送变更前，会检查 git 拉取 origin 所用的 URL 是否为它找到的仓库所服务的克隆 URI（未禁用且可读）。
-不是时（例如 SSH host 解析到了另一个实例，或 `teamai.yaml` 的 `repo:` 指向的仓库与 origin 不同），推送分支仍留在 origin 上，但不会创建或更新 revision，也不会上传任何内容。
+不是时（例如 SSH host 解析到了另一个实例，或 `teamai.yaml` 的 `repo:` 指向的仓库与 origin 不同），不会创建或更新 revision，也不会上传任何内容；变更留在团队仓库克隆的本地分支上。
 URL 的比较方式与 Phorge 相同：按协议族、host、端口和路径比较，忽略用户名、`.git`，以及 `/diffusion/<CALLSIGN>` 或 `/diffusion/<id>` 之后的名称。
 `insteadOf` 改写会生效，ssh 的 host 和端口按 `ssh -G` 从 `~/.ssh/config` 解析的结果取值；`GIT_SSH_COMMAND` 中的 `-F` 或 `-p` 不会被考虑。
 
@@ -362,7 +362,9 @@ TeamAI 不创建仓库。
 
 ### 推送与评审
 
-`teamai push` 为每个推送分支创建一个 Differential revision，并把 `teamai.yaml` 的 reviewers 加为评审人。
+`teamai push` 为每个变更创建一个 Differential revision，并把 `teamai.yaml` 的 reviewers 加为评审人。
+它像 `arc diff` 一样把 diff 上传到 revision，不向 origin 推送分支。
+变更提交在团队仓库克隆的本地分支上，分支名为 `teamai/push/<user>/<time>`，revision 把它记录为自己的分支。
 评审人是 Phabricator 用户名，或以 `#<slug>` 表示的项目。
 在 YAML 中项目要加引号，因为 `#` 在 YAML 中表示注释：
 
@@ -375,8 +377,11 @@ reviewers:
 
 Phabricator 不认识的评审人会被跳过并给出警告。
 推送者本人不会被加为自己 revision 的评审人，因为 Phabricator 拒绝作者担任评审人。
-revision 仍处于打开状态时再次推送同一资源，TeamAI 会在同一分支上追加一个提交，并用新的 diff 更新该 revision。
-它从不改写分支。
+revision 仍处于打开状态时再次推送同一资源，TeamAI 会在当前默认分支上重建该本地分支，并用新的 diff 更新同一个 revision。
+没有任何改动的推送不会上传 diff。
+revision 落地或被放弃后，下一次 `teamai push` 会删除该本地分支，再次推送该资源会创建新的 revision。
+其他提交变更的命令（例如带评审人的 `teamai init` 和 `teamai remove`）在 revision 创建后立即删除它们的本地分支。
+revision 无法创建时，本地分支会保留，命令会说明它的位置；重新运行该命令即可重试。
 
 ### 落地
 
@@ -392,9 +397,11 @@ arc land
 
 ### 需要注意
 
+- 有两个流程仍会推送分支，因为其他机器要从 origin 读取它：工作流运行（它的 pull request 步骤从运行推送的分支创建 revision），以及 learning 晋升（它推送一个 `teamai/push/` 分支）。
+  报告和 learnings 也仍在各自的分支 `teamai-reports` 和 `teamai-learnings` 上。
 - Phabricator 的危险变更保护（dangerous change protection）会拒绝改写或删除分支的推送。
-  所以 TeamAI 追加提交，而不是强制推送。
-  这也意味着 TeamAI 的推送分支在落地后仍留在服务器上，直到管理员删除它们。
+  所以由 learning 晋升推送的分支，或由仍为每个变更推送分支的旧版 TeamAI 推送的分支，会留在服务器上，直到管理员删除它们。
+  这些旧版本创建的 revision 今后从本地分支更新，它在 origin 上的旧分支保持原样。
 - 工作流运行成功后会删除它在 origin 上的分支，`teamai doctor --fix` 会清理运行留下的内容（[运行留下的分支](workflow.md#运行留下的分支)）。
   在 Phabricator 仓库上，这些删除以及任何改写分支的工作流步骤，都需要该仓库允许危险变更。
   否则这些分支会保留，运行给出警告，之后每次 `teamai doctor --fix` 都会再试。

@@ -21,7 +21,7 @@ Adding a provider with platform API support (GitLab, Bitbucket, Gitea and the li
 1. A new `src/providers/<name>/` directory
 2. An implementation of the `GitProvider` interface: `parseRepoInput` / `authenticate` / `cloneRepo` / `createRepo` / `createPullRequest` / `getDefaultEmailDomain`.
    A host whose review requests do not follow their branch, such as Phabricator's Differential, also implements `updatePullRequest`.
-   A host that refuses a push rewriting a branch sets `keepsBranchHistory`, so teamai adds a commit on top of the branch instead of force-pushing.
+   A host that reviews a diff uploaded to it and needs no branch on origin, such as Phabricator's Differential, sets `reviewsUnpushedBranch`, so teamai commits the change on a local branch of the team clone and never pushes it.
 3. An entry in `DEFINITIONS` in [`src/providers/registry.ts`](../../src/providers/registry.ts), and the name in `ProviderNameSchema` in [`src/types.ts`](../../src/types.ts), without which `--provider` and `teamai.yaml` refuse it
 4. Unit tests, modeled on [`src/__tests__/github-provider.test.ts`](../../src/__tests__/github-provider.test.ts)
 

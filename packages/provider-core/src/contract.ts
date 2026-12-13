@@ -16,6 +16,8 @@ export interface PrCreateOptions {
   reviewers?: string[];
   cwd?: string;
   spawnTimeoutMs?: number;
+  /** `source` is a branch of the checkout at `cwd` that origin does not have: its head is read there, never from origin. */
+  unpushed?: boolean;
 }
 
 export interface PullRequestRef {
@@ -88,10 +90,11 @@ export interface Provider<TMergeRequest = unknown> {
    */
   updatePullRequest?(opts: PrCreateOptions): Promise<string>;
   /**
-   * True on a host that refuses a push rewriting a branch by default (Phabricator's dangerous change protection): a
-   * branch teamai rebuilds gets a commit on top of its old tip instead of a force-push.
+   * True on a host that reviews a diff uploaded to it and needs no branch on origin (Phabricator's Differential, as
+   * `arc diff`): teamai commits a change on a local branch of the team clone, never pushes it, and asks for the
+   * request with `unpushed`.
    */
-  readonly keepsBranchHistory?: boolean;
+  readonly reviewsUnpushedBranch?: boolean;
   /**
    * Present on a host that knows a repository's default branch when git cannot learn it from an empty clone
    * (Phabricator's Diffusion over SSH advertises no HEAD): the branch named by `repo`, an `owner/repo` of

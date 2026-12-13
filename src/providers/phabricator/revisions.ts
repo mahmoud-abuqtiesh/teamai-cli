@@ -10,13 +10,15 @@ import { NON_INTERACTIVE_GIT_ENV, withoutGitRepositoryEnv } from '../../utils/gi
 import { repoIdentity } from '../../utils/git.js';
 import { phabricatorBaseUrlFor } from './config.js';
 import { conduit, conduitTarget, type ConduitTarget } from './conduit.js';
-import { gitAnswer } from '../../workflow/worktree.js';
+import { gitAnswer, saidYes } from '../../workflow/worktree.js';
 import { parseRepoRef, type DiffusionRepo } from './repo-url.js';
 
 /**
  * Differential revisions for teamai's branches. A revision does not follow a branch as a pull request does: it shows
  * the diffs uploaded to it. So opening one and bringing one up to its branch are the same upsert, and a revision is
- * tied to its branch by the `branch` ref of its diff, which is what `arc diff` records too.
+ * tied to its branch by the `branch` ref of its diff, which is what `arc diff` records too. The branch need not be on
+ * origin: `teamai push` keeps it in the team clone and uploads its diff from there, and only workflow delivery pushes
+ * its branch first.
  */
 
 /** How long opening or updating a revision may take when the caller sets no deadline: git work plus a few calls. */
@@ -381,17 +383,20 @@ interface Change {
 /**
  * A repository that holds the tips origin has for `source` and `target`: the checkout at `cwd` when it has an origin,
  * fetching what it lacks, else a temporary one fetched from the first clone URI that answers. Workflow delivery runs
- * outside any checkout, which is the second case.
+ * outside any checkout, which is the second case. An `unpushed` source is the checkout's own branch, and origin is
+ * asked for `target` alone.
  *
  * A checkout's origin must be a clone URI the repository serves: when the team config or a misrouted SSH host named a
  * repository on another instance, its content would otherwise be uploaded there. The URL checked is the one the reads
  * below fetch from (`insteadOf` applied, the first `url` value), not the one the config spells.
  */
 async function withBranchTips<T>(
-  { cwd, source, into, repository, signal }: { cwd?: string; source: string; into: string; repository: Repository; signal: AbortSignal },
+  { cwd, source, into, unpushed, repository, signal }: { cwd?: string; source: string; into: string; unpushed?: boolean; repository: Repository; signal: AbortSignal },
   read: (repo: string, tips: { head: string; target: string }) => Promise<T>,
 ): Promise<T> {
   const refs = [`refs/heads/${source}`, `refs/heads/${into}`];
+  const onOrigin = unpushed ? refs.slice(1) : refs;
+  const asked = unpushed ? into : `${source} and ${into}`;
 
   if (cwd && (await runGit(cwd, ['config', '--get', 'remote.origin.url'], signal)).code === 0) {
     const fetchUrl = (await gitOutput(cwd, ['ls-remote', '--get-url', 'origin'], signal, 'read the URL of origin')).trim();
@@ -407,7 +412,7 @@ async function withBranchTips<T>(
       );
     }
 
-    const listed = await gitOutput(cwd, ['ls-remote', 'origin', ...refs], signal, `read ${source} and ${into} on origin`);
+    const listed = await gitOutput(cwd, ['ls-remote', 'origin', ...onOrigin], signal, `read ${asked} on origin`);
 
     const tips = new Map(listed.trim().split('\n').filter(Boolean).map((line) => {
       const [commit, ref] = line.split('\t');
@@ -415,16 +420,22 @@ async function withBranchTips<T>(
       return [ref?.trim(), commit] as const;
     }));
 
-    const head = tips.get(refs[0]);
+    const local = unpushed ? gitAnswer(await runGit(cwd, ['rev-parse', '--verify', '--quiet', `${refs[0]}^{commit}`], signal)) : undefined;
+    const isLocal = local && saidYes(local, `whether ${cwd} has branch ${source}`);
+    const head = local ? (isLocal ? local.result.stdout.trim() : undefined) : tips.get(refs[0]);
     const target = tips.get(refs[1]);
 
-    if (!head || !target) throw new Error(`Origin has no branch ${head ? into : source}.`);
+    if (!head) throw new Error(unpushed ? `The checkout at ${cwd} has no branch ${source}.` : `Origin has no branch ${source}.`);
+
+    if (!target) throw new Error(`Origin has no branch ${into}.`);
     const missing = await Promise.all([head, target].map(async (commit) => gitAnswer(await runGit(cwd, ['cat-file', '-e', `${commit}^{commit}`], signal)).said !== 'yes'));
 
-    if (missing.some(Boolean)) await gitOutput(cwd, ['fetch', '--no-tags', 'origin', ...refs], signal, `fetch ${source} and ${into}`);
+    if (missing.some(Boolean)) await gitOutput(cwd, ['fetch', '--no-tags', 'origin', ...onOrigin], signal, `fetch ${asked}`);
 
     return read(cwd, { head, target });
   }
+
+  if (unpushed) throw new Error(`Branch ${source} is not on origin, so its revision needs the checkout that holds it: ${cwd ? `${cwd} has no origin` : 'none was given'}.`);
 
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'teamai-phabricator-'));
 
@@ -637,7 +648,7 @@ async function uploadDiff(
  * Records the commits of an attached diff as arc's `local:commits`: who wrote them, which `arc patch` commits as, and
  * the head, which the next sync compares. Only once attached: attaching files the revision under the commit and tree
  * hashes its diff lists then, and Phorge closes a revision as landed when a branch it treats as permanent, every branch
- * by default, holds one of them, as the branch teamai pushed before the revision already does.
+ * by default, holds one of them, as the branch workflow delivery pushed before the revision already does.
  */
 async function recordCommits(target: ConduitTarget, { id, change }: UploadedDiff, signal: AbortSignal): Promise<void> {
   const localCommits = Object.fromEntries(change.commits.map((commit) => [commit.commit, commit]));
@@ -694,7 +705,7 @@ export async function syncPhabricatorRevision(opts: PrCreateOptions): Promise<st
   const scope = { repositoryPHID: repository.phid, source: opts.source, into: opts.target, signal };
   const [open] = await revisionsOfBranch(target, { ...scope, statuses: OPEN_STATUSES });
 
-  const diff = await withBranchTips({ cwd: opts.cwd, source: opts.source, into: opts.target, repository, signal }, async (repo, tips) => {
+  const diff = await withBranchTips({ cwd: opts.cwd, source: opts.source, into: opts.target, unpushed: opts.unpushed, repository, signal }, async (repo, tips) => {
     if (open?.head === tips.head) return undefined;
 
     return uploadDiff(target, { ...scope, repo, change: await readChange(repo, tips, signal) });
