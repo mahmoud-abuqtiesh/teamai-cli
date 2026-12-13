@@ -95,6 +95,8 @@ export interface Provider<TMergeRequest = unknown> {
    * request with `unpushed`.
    */
   readonly reviewsUnpushedBranch?: boolean;
+  /** What the host calls a review request in messages, such as `Differential`; `Pull Request` when absent. */
+  readonly reviewName?: string;
   /**
    * Present on a host that knows a repository's default branch when git cannot learn it from an empty clone
    * (Phabricator's Diffusion over SSH advertises no HEAD): the branch named by `repo`, an `owner/repo` of

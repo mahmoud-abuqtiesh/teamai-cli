@@ -23,6 +23,7 @@ export class PhabricatorProvider implements GitProvider {
   readonly pullRequests: PullRequestLookup = { findOpen: phabricatorFindOpenRevision, history: phabricatorRevisionHistory };
   /** Differential reviews the diff uploaded to it, as `arc diff` uploads one from a branch origin never gets. */
   readonly reviewsUnpushedBranch = true;
+  readonly reviewName = 'Differential';
   private readonly transport = new GenericGitProvider();
 
   parseRepoInput(input: string): RepoInfo {

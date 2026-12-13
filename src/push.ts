@@ -526,7 +526,8 @@ async function createPrWithFallback(
   const provider = getProvider(localConfig.provider ?? teamConfig.provider);
   // Left out, not false, where the branch is on origin: the request is asked for as it always was.
   const unpushed = (!opts.pushed && reviewsUnpushedBranch(teamConfig, localConfig)) || undefined;
-  const mrSpin = (await spinner('Creating Pull Request...')).start();
+  const review = provider.reviewName ?? 'Pull Request';
+  const mrSpin = (await spinner(`Creating ${review}...`)).start();
   let repoInput = teamConfig.repo;
 
   try {
@@ -552,7 +553,7 @@ async function createPrWithFallback(
           })
           : existing;
 
-        mrSpin.succeed(`Existing PR updated: ${updated}`);
+        mrSpin.succeed(`Existing ${review} updated: ${updated}`);
         await settle();
 
         return updated;
@@ -571,12 +572,12 @@ async function createPrWithFallback(
       unpushed,
     });
 
-    mrSpin.succeed(`Pull Request created: ${prUrl}`);
+    mrSpin.succeed(`${review} created: ${prUrl}`);
     await settle();
 
     return prUrl;
   } catch (e) {
-    mrSpin.fail(`Failed to create PR: ${e instanceof Error ? e.message : String(e)}`);
+    mrSpin.fail(`Failed to create ${review}: ${e instanceof Error ? e.message : String(e)}`);
 
     log.info(unpushed
       ? `The change is committed on local branch ${branchName} of the team repo at ${localConfig.repo.localPath}, and no revision was opened. Rerun the command to retry.`
@@ -1205,7 +1206,7 @@ async function pushGroup(args: {
       // entry whose PR already exists.
       pushSpin.succeed(
         reuse
-          ? `No changes to push (PR already up to date: ${reuse.prUrl ?? branchName})`
+          ? `No changes to push (${provider.reviewName ?? 'PR'} already up to date: ${reuse.prUrl ?? branchName})`
           : 'No changes to push (files already up to date)',
       );
 
@@ -1221,7 +1222,7 @@ async function pushGroup(args: {
     pushSpin.succeed(
       hasChanges
         ? reviewBranchReady(teamConfig, localConfig, branchName)
-        : `No new changes; retrying PR creation for ${branchName}`,
+        : `No new changes; retrying ${provider.reviewName ?? 'PR'} creation for ${branchName}`,
     );
 
     let prUrl: string | null;
