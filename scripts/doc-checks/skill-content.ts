@@ -33,7 +33,9 @@ await check('keeps the deployed stub declaring its own name and tools', () => {
   // `teamai skill …` commands it asks for and the skill driver's calls that
   // cannot start a run (checked below). Everything
   // else a served workflow runs goes through the agent's own permission prompt.
-  assert.match(stub, /^allowed-tools: Bash\(teamai skill:\*\), Bash\(npx teamai-cli skill:\*\), /m);
+  assert.match(stub, /^allowed-tools: Bash\(teamai skill:\*\), /m);
+  // The fork is on no npm registry: the stub never sends the agent to upstream's package.
+  assert.doesNotMatch(stub, /^allowed-tools: .*npx/m);
 });
 
 await check('quotes {SKILL_DIR} and $(teamai skill path …) in every command it tells the agent to run', async () => {

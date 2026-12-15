@@ -471,7 +471,7 @@ function notFound(name: string, available: PackagedSkill[]): void {
 
 function rootsMissing(): void {
   diagnostic(`${chalk.red('✖')} Packaged skill content not found.`);
-  diagnostic('  The installed teamai-cli package looks incomplete; reinstall with `npm i -g teamai-cli`.');
+  diagnostic('  The installed teamai-cli package looks incomplete; reinstall the release .tgz it came from.');
   process.exitCode = 1;
 }
 

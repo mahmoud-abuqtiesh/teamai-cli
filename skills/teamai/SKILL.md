@@ -12,14 +12,14 @@ description: >-
   team repo", "sync team skills", "team wiki", "share what I learned", "run a team workflow", "which
   workflows does the team have", "start <workflow>", and running /teamai. Talking about a team needs no
   skill; operating on what the team shares does.
-allowed-tools: Bash(teamai skill:*), Bash(npx teamai-cli skill:*), Bash(teamai list workflows:*), Bash(npx teamai-cli list workflows:*), Bash(teamai workflow start --describe:*), Bash(teamai workflow next:*), Bash(teamai workflow report:*), Bash(teamai workflow respond:*), Bash(npx teamai-cli workflow start --describe:*), Bash(npx teamai-cli workflow next:*), Bash(npx teamai-cli workflow report:*), Bash(npx teamai-cli workflow respond:*)
+allowed-tools: Bash(teamai skill:*), Bash(teamai list workflows:*), Bash(teamai workflow start --describe:*), Bash(teamai workflow next:*), Bash(teamai workflow report:*), Bash(teamai workflow respond:*)
 ---
 
 # teamai
 
 Make every team AI native — one shared foundation for the skills, rules, docs and env a team works with.
 
-Install: `npm i -g teamai-cli@latest` (Node.js >= 20). If `teamai skill get` is not recognised, the installed CLI predates it; upgrade the same way.
+Use the `teamai` command that is already installed. This is the `@mahmoud-abuqtiesh/teamai-cli` fork, published on [its GitHub releases](https://github.com/mahmoud-abuqtiesh/teamai-cli/releases) only, never on npm: never run `npx teamai-cli` or `npm install -g teamai-cli`, which install upstream over it. If `teamai` is missing, or `teamai skill get` is not recognised, ask the user to install the latest release with `npm install -g <URL of the release .tgz>` (Node.js >= 20).
 
 ## Start here
 

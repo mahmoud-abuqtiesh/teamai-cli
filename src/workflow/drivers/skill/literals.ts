@@ -9,14 +9,17 @@ const LiteralSchema = z.string().brand<'Literal'>();
 /** A command line the agent runs, or shows the person, exactly as printed. Only this module builds one. */
 export type Literal = z.infer<typeof LiteralSchema>;
 
-/** How the member runs teamai: the first words of every literal. */
-export const INVOCATIONS = ['teamai', 'npx teamai-cli'] as const;
+/**
+ * How the member runs teamai: the first words of every literal. The fork is on no npm registry, so `npx teamai-cli`
+ * would run upstream: every literal names the installed `teamai`.
+ */
+export const INVOCATIONS = ['teamai'] as const;
 
 export type Invocation = typeof INVOCATIONS[number];
 
-/** The invocation of a teamai process whose entry script is `entry`: npx runs the package from its own cache. */
-export function invocationOf(entry: string | undefined): Invocation {
-  return entry !== undefined && /[\\/]_npx[\\/]/.test(entry) ? 'npx teamai-cli' : 'teamai';
+/** The invocation of a teamai process whose entry script is `entry`: always the installed `teamai`, also under npx. */
+export function invocationOf(_entry: string | undefined): Invocation {
+  return 'teamai';
 }
 
 /**

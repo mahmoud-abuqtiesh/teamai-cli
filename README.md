@@ -40,7 +40,7 @@ A teammate initializes once. After that, the latest team agent resources sync au
 Send this one line to your AI tool:
 
 ```text
-Install the teamai skill: https://github.com/Tencent/teamai-cli/tree/main/skills/teamai , load the teamai skill, then set up TeamAI for my team from scratch.
+Install the teamai skill: https://github.com/mahmoud-abuqtiesh/teamai-cli/tree/main/skills/teamai , load the teamai skill, then set up TeamAI for my team from scratch.
 ```
 
 Once TeamAI is set up, just talk to the `/teamai` skill in your AI tool:
@@ -79,7 +79,7 @@ Once a teammate is set up, they just open their agent and already have the team'
 ### Install
 
 ```bash
-npm install -g teamai-cli
+npm install -g <URL of the release .tgz>   # from https://github.com/mahmoud-abuqtiesh/teamai-cli/releases, never `npm install -g teamai-cli`
 ```
 
 ### Team admin / solo user

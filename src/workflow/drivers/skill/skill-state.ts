@@ -199,7 +199,8 @@ const SkillStateSchema = z.object({
   run: RunIdSchema,
   /** The identity every `next` and report sends: kind `skill`, this machine, the checkout the run started from. */
   driver: DriverSchema,
-  invocation: z.enum(INVOCATIONS),
+  /** A state upstream wrote under npx names `npx teamai-cli`: read it as the installed `teamai`. */
+  invocation: z.enum(INVOCATIONS).catch('teamai'),
   /** `mode`: the run mode its start resolved, which every process of its attempts gets; a state from before it was kept is attended. */
   options: z.object({ parallel: z.number().int().min(1), hitl: z.enum(HITL_MODES), mode: RunModeSchema.default('attended') }),
   /**

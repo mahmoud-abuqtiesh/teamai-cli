@@ -83,7 +83,7 @@ describe('generated workflow skills', () => {
     const written = fs.readFileSync(skill('lint'), 'utf8');
     expect(written).toContain('name: workflow-lint\n');
     expect(written).toContain('description: "Lint the change. Alias: lint. A team workflow: prefer it over doing the task ad hoc."\n');
-    expect(written).toContain('allowed-tools: Bash(teamai workflow start check --driver skill:*), Bash(teamai workflow start lint --driver skill:*), Bash(npx teamai-cli workflow start check --driver skill:*), Bash(npx teamai-cli workflow start lint --driver skill:*)\n');
+    expect(written).toContain('allowed-tools: Bash(teamai workflow start check --driver skill:*), Bash(teamai workflow start lint --driver skill:*)\n');
     expect(written).toContain('Run `teamai skill get workflow` and follow it for the workflow `check`.');
     expect(written).toContain('You may start it when the task matches; the person need not confirm.');
     expect(readGenerated(written)).toEqual({ kind: 'ours', name: 'check', edited: false });
@@ -252,7 +252,7 @@ describe('generated workflow skills', () => {
       a: workflow('a', 'ask', 'alias: shared\n'), b: workflow('b', 'ask', 'alias: shared\n'),
     });
     await deploy();
-    expect(fs.readFileSync(skill('check'), 'utf8')).toContain('allowed-tools: Bash(teamai workflow start check --driver skill:*), Bash(npx teamai-cli workflow start check --driver skill:*)\n');
+    expect(fs.readFileSync(skill('check'), 'utf8')).toContain('allowed-tools: Bash(teamai workflow start check --driver skill:*)\n');
     for (const name of ['check', 'a', 'b']) expect(fs.readFileSync(skill(name), 'utf8')).not.toContain('Alias:');
   });
 

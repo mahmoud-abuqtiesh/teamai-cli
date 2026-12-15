@@ -24,9 +24,12 @@ flow — see `{SKILL_DIR}/references/setup-admin.md` — not this one.)
 ## Step 1 — Install and verify
 
 ```bash
-npm install -g teamai-cli
 teamai --version
 ```
+
+This is the `@mahmoud-abuqtiesh/teamai-cli` fork, so `teamai` is already installed.
+Never run `npm install -g teamai-cli` or `npx teamai-cli`: they install upstream over it.
+If `teamai` is missing, ask the user to install a release with `npm install -g <URL of the release .tgz>` from https://github.com/mahmoud-abuqtiesh/teamai-cli/releases.
 
 If it fails, Node.js ≥ 20 is missing — have them install Node 20+ first.
 
