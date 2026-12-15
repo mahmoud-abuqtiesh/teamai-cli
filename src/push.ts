@@ -7,7 +7,7 @@ import { z } from 'zod';
 import { autoDetectInit, loadStateForScope, saveStateForScope } from './config.js';
 import { assertNotReadOnly } from './read-only.js';
 import {
-  createGit, pullRepo, pushRepoBranch, checkoutMaster, unusedBranchName, dropLocalBranch,
+  createGit, pullRepo, pushRepoBranch, pushRepoDirectly, checkoutMaster, unusedBranchName, dropLocalBranch,
   resetToCleanMaster, isDedicatedRepoRoot, getDefaultBranch, getFileContentAtRev, getHeadCommit, hashObject, prepareExplicitBranch, readFileAtRev,
 } from './utils/git.js';
 import { reconcilePlacementRecords, dropClosedPendingPushes,
@@ -1084,6 +1084,68 @@ async function placeNewResources(args: {
 }
 
 /**
+ * Why this member may not `push --direct`, or null. The list is `directPushers`
+ * of the teamai.yaml the default branch holds after the pull: an edit in the
+ * working tree is pushed by this very run, so it cannot be what lets the run
+ * skip review.
+ */
+async function directPushRefusal(localConfig: LocalConfig, teamRepoStale: boolean): Promise<string | null> {
+  if (teamRepoStale) {
+    return '--direct is refused: the team repo could not be updated, so whether you may still push directly is unknown. Retry once it can be pulled.';
+  }
+
+  let listed: string[];
+
+  try {
+    const committed = await getFileContentAtRev(localConfig.repo.localPath, 'HEAD', 'teamai.yaml');
+    const document = committed === null ? null : parseYaml(committed.toString());
+    listed = z.object({ directPushers: z.array(z.string()).catch([]).default([]) }).catch({ directPushers: [] }).parse(document).directPushers;
+  } catch (e) {
+    return `--direct is refused: the team's teamai.yaml could not be read (${e instanceof Error ? e.message : String(e)}).`;
+  }
+
+  const me = localConfig.username.toLowerCase();
+
+  if (listed.some((name) => name.toLowerCase() === me)) return null;
+
+  return `--direct is refused: ${localConfig.username} is not in directPushers in the team's teamai.yaml. Push without --direct to open a review.`;
+}
+
+/** The default branch, after checking the clone has it checked out: a direct push pushes whatever is. */
+async function assertOnDefaultBranch(localPath: string): Promise<string> {
+  const defaultBranch = await getDefaultBranch(localPath);
+  const current = (await createGit(localPath).revparse(['--abbrev-ref', 'HEAD'])).trim();
+
+  if (current !== defaultBranch) {
+    throw new Error(`the team clone is on ${current}, not the default branch ${defaultBranch}`);
+  }
+
+  return defaultBranch;
+}
+
+/**
+ * Turn what a direct push placed into placement records now. A reviewed push
+ * keeps a pending entry until a later run sees it land; a direct push has
+ * landed already, and has no branch a later run could find the entry by, so
+ * the entry lives only for this reconcile.
+ */
+async function recordDirectPlacements(state: State, items: ResourceItem[], localConfig: LocalConfig, base: string | undefined): Promise<void> {
+  const entry: PendingPush = {
+    branch: '', prUrl: null, createdAt: new Date().toISOString(), base, items: await toPendingItems(items, localConfig.repo.localPath),
+  };
+
+  state.pendingPushes = [...(state.pendingPushes ?? []), entry];
+
+  try {
+    await reconcilePlacementRecords(localConfig.repo.localPath, state, undefined, () => deliversEveryNamespace(localConfig));
+  } catch (e) {
+    log.warn(`Pushed, but where the placed resources went was not recorded (${e instanceof Error ? e.message : String(e)}); the next push may offer them as new.`);
+  } finally {
+    state.pendingPushes = state.pendingPushes.filter((pending) => pending !== entry);
+  }
+}
+
+/**
  * Push each selected resource into the team repo, commit it on a branch, and
  * open (or update) the matching PR. On a thrown failure it rolls back the copies
  * so the next scan sees a clean tree and returns `'failed'`.
@@ -1095,8 +1157,10 @@ async function pushGroup(args: {
   pushState: State;
   includeTeamConfig: boolean;
   branch?: string;
+  /** Commit on the default branch and push it, opening no review (`push --direct`). */
+  direct?: boolean;
 }): Promise<PushGroupOutcome> {
-  const { group, teamConfig, localConfig, pushState, includeTeamConfig, branch } = args;
+  const { group, teamConfig, localConfig, pushState, includeTeamConfig, branch, direct } = args;
   const { items, reuse } = group;
 
   // pushItem copies files into the team repo's working tree. If any later
@@ -1106,6 +1170,10 @@ async function pushGroup(args: {
   const pushSpin = (await spinner('Pushing resources...')).start();
   const pushedFiles: string[] = [];
   let workingTreeDirtied = false;
+  // Set while a direct push has committed on the default branch but not reached
+  // origin: a refusal leaves that commit behind, where the next direct push
+  // would send it along, so the rollback goes back to here.
+  let rollbackTo: string | undefined;
 
   try {
     // Check the explicit destination out before copying the resources: a
@@ -1168,6 +1236,29 @@ async function pushGroup(args: {
     ]);
 
     const base = headCommit ?? undefined;
+
+    if (direct) {
+      const defaultBranch = await assertOnDefaultBranch(localConfig.repo.localPath);
+      rollbackTo = base;
+      const pushed = await pushRepoDirectly(localConfig.repo.localPath, commitMsg, gitFiles);
+      rollbackTo = undefined;
+      workingTreeDirtied = false;
+
+      if (!pushed) {
+        pushSpin.succeed('No changes to push (files already up to date)');
+
+        return 'nochange';
+      }
+
+      pushSpin.succeed(`Pushed to ${defaultBranch} directly, without review`);
+      await recordDirectPlacements(pushState, items, localConfig, base);
+
+      for (const rel of pushedFiles) {
+        await pruneEmptyDirs(path.resolve(localConfig.repo.localPath, rel));
+      }
+
+      return 'pushed';
+    }
 
     // An explicit --branch names the destination only for a group with no open
     // PR to reuse; a reuse group keeps its recorded branch.
@@ -1290,10 +1381,10 @@ async function pushGroup(args: {
 
     logDangerousChangeHint(e instanceof Error ? e.message : String(e), localConfig.provider);
 
-    if (workingTreeDirtied) {
+    if (workingTreeDirtied || rollbackTo) {
       try {
         const git = createGit(localConfig.repo.localPath);
-        await git.reset(['--hard', 'HEAD']);
+        await git.reset(['--hard', rollbackTo ?? 'HEAD']);
         await git.clean('f', ['-d']);
         log.debug('Rolled back team repo working tree after failed push');
       } catch (cleanupErr) {
@@ -1372,7 +1463,7 @@ export async function explicitBranchRefusal(
 }
 
 export async function push(
-  options: GlobalOptions & { all?: boolean; role?: string; project?: string; shared?: boolean; branch?: string; carried?: string[] },
+  options: GlobalOptions & { all?: boolean; role?: string; project?: string; shared?: boolean; branch?: string; direct?: boolean; carried?: string[] },
   /**
    * Optional out-param: set to `{ completed: true }` only when a real push
    * actually happened (resources or config pushed) — never on dry-run, cancel,
@@ -1403,6 +1494,20 @@ export async function push(
   }
 
   assertNotReadOnly(localConfig, 'teamai push');
+
+  if (options.direct && options.branch) {
+    log.error('--direct pushes to the default branch, so it cannot be combined with --branch.');
+    process.exitCode = 2;
+
+    return;
+  }
+
+  if (options.direct && isSelfMode(localConfig)) {
+    log.error('--direct is not available in self mode: the team repo is your project repo there, and teamai never pushes its default branch.');
+    process.exitCode = 2;
+
+    return;
+  }
 
   if (options.branch) {
     const refusal = await explicitBranchRefusal(
@@ -1812,7 +1917,7 @@ async function defaultBranchGuard(
 async function pushCore(
   localConfig: LocalConfig,
   teamConfig: TeamaiConfig,
-  options: GlobalOptions & { all?: boolean; role?: string; project?: string; shared?: boolean; branch?: string; carried?: string[] },
+  options: GlobalOptions & { all?: boolean; role?: string; project?: string; shared?: boolean; branch?: string; direct?: boolean; carried?: string[] },
   initialPendingTeamConfig: string | null = null,
   result?: { completed: boolean },
 ): Promise<void> {
@@ -2039,6 +2144,17 @@ async function pushCore(
     process.exitCode = 1;
 
     return;
+  }
+
+  if (options.direct) {
+    const refusal = await directPushRefusal(localConfig, teamRepoStale);
+
+    if (refusal !== null) {
+      log.error(refusal);
+      process.exitCode = 1;
+
+      return;
+    }
   }
 
   // --project is a destination override expressed as a logical project. Each
@@ -3012,6 +3128,26 @@ async function pushCore(
   // can happen in one run, so editing a resource under review updates its PR
   // without dragging unrelated resources into that review.
   const groups = planPushGroups(selectedItems, reusablePending);
+
+  // A direct push of a resource whose review is still open would leave that
+  // review behind, and landing it later would undo the direct change.
+  if (options.direct) {
+    const underReview = [
+      ...groups.flatMap((group) => (group.reuse ? [group.reuse] : [])),
+      ...partiallySelectedEntries(selectedItems, reusablePending),
+    ];
+
+    if (underReview.length > 0) {
+      log.error(
+        `--direct is refused: selected resources are under open review in ${underReview.map((entry) => entry.prUrl ?? entry.branch).join(', ')}. `
+        + 'Push without --direct to update that review, or close it first.',
+      );
+      process.exitCode = 1;
+
+      return;
+    }
+  }
+
   const settled = reuseRecordedDestinations(groups);
 
   // The conflicting entries dropped above are deliberately not reused, so they
@@ -3057,6 +3193,7 @@ async function pushCore(
       pushState,
       includeTeamConfig: groupIndex === configGroupIndex,
       branch: options.branch,
+      direct: options.direct,
     });
 
     // A failure can leave the clone on the group's local branch, where an
@@ -3177,7 +3314,7 @@ async function pushCore(
 async function pushTeamConfigOnly(
   localConfig: LocalConfig,
   teamConfig: TeamaiConfig,
-  options: GlobalOptions & { branch?: string },
+  options: GlobalOptions & { branch?: string; direct?: boolean },
   result?: { completed: boolean },
 ): Promise<void> {
   console.log('');
@@ -3195,8 +3332,22 @@ async function pushTeamConfigOnly(
   const branchName = options.branch ?? await unusedBranchName(localConfig.repo.localPath, localConfig.username);
   const commitMsg = `[teamai] Update team config from ${localConfig.username}`;
   const pushOptions = options.branch ? { explicitBranch: true } : undefined;
+  // As in pushGroup: the commit a refused direct push leaves on the default branch.
+  let rollbackTo: string | undefined;
 
   try {
+    if (options.direct) {
+      const defaultBranch = await assertOnDefaultBranch(localConfig.repo.localPath);
+      rollbackTo = await getHeadCommit(localConfig.repo.localPath) ?? undefined;
+      const pushed = await pushRepoDirectly(localConfig.repo.localPath, commitMsg, ['teamai.yaml']);
+      rollbackTo = undefined;
+      pushSpin.succeed(pushed ? `Pushed teamai.yaml to ${defaultBranch} directly, without review` : 'No changes to push (config already up to date)');
+
+      if (pushed && result) result.completed = true;
+
+      return;
+    }
+
     // The config edit is already in the working tree; preparation carries it
     // across the checkout to an existing destination.
     if (options.branch) await prepareExplicitBranch(localConfig.repo.localPath, branchName, reviewsUnpushedBranch(teamConfig, localConfig));
@@ -3239,6 +3390,15 @@ async function pushTeamConfigOnly(
     await checkoutMaster(localConfig.repo.localPath);
   } catch (e) {
     pushSpin.fail(`Push failed: ${e instanceof Error ? e.message : String(e)}`);
+
+    // Mixed, so the edit stays in the working tree for the next run to push.
+    if (rollbackTo) {
+      try {
+        await createGit(localConfig.repo.localPath).reset(['--mixed', rollbackTo]);
+      } catch (resetErr) {
+        log.warn(`Could not undo the local commit of teamai.yaml: ${resetErr instanceof Error ? resetErr.message : String(resetErr)}`);
+      }
+    }
 
     // pushRepoBranch may have left the repo on the push branch (e.g. it threw
     // mid-push after creating the local branch). Switch back to the default

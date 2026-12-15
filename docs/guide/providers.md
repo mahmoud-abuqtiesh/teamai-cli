@@ -380,6 +380,24 @@ Once the revision is landed or abandoned, the next `teamai push` deletes the loc
 The other commands that propose a change, such as `teamai init` with reviewers and `teamai remove`, delete their local branch as soon as the revision is open.
 When a revision cannot be opened, the local branch is kept and the command says where it is; run the command again to retry.
 
+### Pushing without review
+
+A member listed in `directPushers` can run `teamai push --direct` to commit the change on the default branch and push it, with no revision:
+
+```yaml
+directPushers:
+  - alice
+```
+
+The list is read from the default branch's `teamai.yaml` after the pull, so an unpushed edit cannot add its own author.
+A name matches the username `teamai init` authenticated as, ignoring case.
+Without `--direct`, a listed member's push opens a revision as usual.
+`--direct` refuses a resource whose revision is still open, because landing that revision later would undo the direct change.
+It cannot be combined with `--branch` or `--file`, and is not available in self mode.
+If the push is refused, the local commit is undone so the next run pushes the change again.
+The list is advisory: Diffusion's push policy on the repository is what decides who can push to the default branch.
+`teamai push` on Phabricator pushes no branch, but other commands, such as the import commands, push to the default branch, so narrowing that policy also refuses them for members it leaves out.
+
 ### Landing
 
 TeamAI never lands a revision.

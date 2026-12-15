@@ -25,6 +25,9 @@ provider: github
 reviewers:
   - reviewer1
 
+# directPushers: members who may run `teamai push --direct` to commit straight to the default branch, with no review
+#   - lead1
+
 packages:
   npm:
     - name: typescript

@@ -799,6 +799,12 @@ export const TeamaiConfigBaseSchema = z.object({
    */
   mode: z.enum(['self']).optional(),
   reviewers: z.array(z.string()).default([]),
+  /**
+   * Members who may `teamai push --direct`: commit straight to the default branch, opening no review. Matched,
+   * ignoring case, against the username `teamai init` authenticated as. Read from the default branch's copy of this
+   * file, so an unpushed edit cannot add its author. Advisory: the host's push policy is what enforces it.
+   */
+  directPushers: z.array(z.string()).optional(),
   /** Skills this team makes available to other teams via cross-team subscription. */
   publicSkills: z.array(z.string()).optional(),
   /** External team repos to pull skills from. Managed by team admin. */

@@ -41,6 +41,7 @@ export interface PushFileOptions {
   all?: boolean;
   carried?: string[];
   branch?: string;
+  direct?: boolean;
 }
 
 /** Whether a push names one file or its destination: the route this module owns, not push's scan. */
@@ -104,8 +105,8 @@ export async function pushFile(options: GlobalOptions & PushFileOptions, result?
     return;
   }
 
-  if (options.skill !== undefined || options.role !== undefined || options.project !== undefined || options.shared || options.all || (options.carried ?? []).length > 0) {
-    refuse('--path names the destination, so it cannot be combined with --skill, --role, --project, --shared, --all or --carried.', 2);
+  if (options.skill !== undefined || options.role !== undefined || options.project !== undefined || options.shared || options.all || options.direct || (options.carried ?? []).length > 0) {
+    refuse('--path names the destination, so it cannot be combined with --skill, --role, --project, --shared, --all, --direct or --carried.', 2);
 
     return;
   }

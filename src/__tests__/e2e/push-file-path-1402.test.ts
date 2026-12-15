@@ -310,8 +310,9 @@ describe('teamai push --file --path', () => {
   it.each([
     [['--path', 'benchmarks/frontend/tasks/pod-startup.yaml'], '--file and --path go together: --file names the local file, --path where it goes in the team repo.'],
     [['--file', '{file}'], '--file and --path go together: --file names the local file, --path where it goes in the team repo.'],
-    [['--file', '{file}', '--path', 'benchmarks/frontend/tasks/pod-startup.yaml', '--role', 'web'], '--path names the destination, so it cannot be combined with --skill, --role, --project, --shared, --all or --carried.'],
-    [['--file', '{file}', '--path', 'benchmarks/frontend/tasks/pod-startup.yaml', '--carried', 'skills/deploy/SKILL.md@0123abc'], '--path names the destination, so it cannot be combined with --skill, --role, --project, --shared, --all or --carried.'],
+    [['--file', '{file}', '--path', 'benchmarks/frontend/tasks/pod-startup.yaml', '--role', 'web'], '--path names the destination, so it cannot be combined with --skill, --role, --project, --shared, --all, --direct or --carried.'],
+    [['--file', '{file}', '--path', 'benchmarks/frontend/tasks/pod-startup.yaml', '--carried', 'skills/deploy/SKILL.md@0123abc'], '--path names the destination, so it cannot be combined with --skill, --role, --project, --shared, --all, --direct or --carried.'],
+    [['--file', '{file}', '--path', 'benchmarks/frontend/tasks/pod-startup.yaml', '--direct'], '--path names the destination, so it cannot be combined with --skill, --role, --project, --shared, --all, --direct or --carried.'],
     [['--file', '{file}', '--path', 'benchmarks/frontend/pod-startup.yaml'], 'benchmarks/frontend/pod-startup.yaml is not a benchmark task path. A task goes in benchmarks/<suite>/tasks/<task>.yaml or benchmarks/<namespace>/<suite>/tasks/<task>.yaml.'],
     [['--file', '{file}', '--path', 'benchmarks/missing/tasks/pod-startup.yaml'], 'benchmarks/missing/suite.yaml does not exist, so benchmarks/missing/tasks/pod-startup.yaml belongs to no suite. Pick a suite the team repo has under benchmarks/.'],
     [['--file', '{file}', '--path', 'skills/../../escape.md'], 'skills/../../escape.md is not a path inside the team repo. Give a relative path with "/" between its parts, such as benchmarks/frontend/tasks/pod-startup.yaml.'],
