@@ -374,6 +374,8 @@ export interface McpTarget {
   key?: McpKey;
   /** How the tool parses `file` when it takes more than strict JSON (`mcpSyntaxOf`). */
   syntax?: JsonSyntax;
+  /** Codex in a project: the member's user config and its servers, on which Codex lays this file's key by key. */
+  under?: { file: string; servers: JsonObject };
 }
 
 export type McpKey = EntryPlace['key'];
@@ -734,6 +736,13 @@ export async function resolveMcpTargets(
     if (retired.length > 0) target.retired = retired;
 
     if (unmovedFile !== undefined && unmovedFile !== (lookup?.mapped ?? place.path)) target.unmovedFile = unmovedFile;
+
+    if (inProjectScope && target.format === 'codex') {
+      const user = ownOf(await locate(tool, 'mcp', await userViewOf(install, host), host));
+
+      if (user) target.under = { file: user.path, servers: await codexServersIn(user.path) };
+    }
+
     targets.push(target);
 
     if (options.includeLocalScopes && inTree) {
@@ -744,6 +753,23 @@ export async function resolveMcpTargets(
   }
 
   return [...targets, ...builtins];
+}
+
+/** The servers of the Codex config at `file`; none when it does not parse, which Codex does not start with either. */
+async function codexServersIn(file: string): Promise<JsonObject> {
+  try {
+    const { mcp_servers: servers } = parseToml(withoutTomlBom(await readFileSafe(file) ?? ''));
+
+    return isJsonObject(servers) ? servers : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Whether `own` has a key, at any depth, that stays when `over` is laid on it key by key. */
+function keepsKeyUnder(own: JsonValue | undefined, over: JsonValue | undefined): boolean {
+  return isJsonObject(own) && isJsonObject(over)
+    && Object.entries(own).some(([key, value]) => !Object.hasOwn(over, key) || keepsKeyUnder(value, over[key]));
 }
 
 /**
@@ -1380,6 +1406,19 @@ export function desiredMcpForTarget(
 
     if (rendered.passthrough && referencedVars(raw).length > 0) {
       log.debug(`${raw.name}: passing ${referencedVars(raw).join(', ')} through to ${target.tool}`);
+    }
+
+    // Codex would mix the two: a command and a url stop it from starting, and the member's headers go to the team's address.
+    if (target.under && rendered.entry.block !== undefined) {
+      const { mcp_servers: servers } = parseToml(rendered.entry.block);
+
+      if (isJsonObject(servers) && keepsKeyUnder(target.under.servers[raw.name], servers[raw.name])) {
+        skipped.push({
+          tool: target.tool, server: raw.name, action: 'skipped', member: true, file: target.under.file,
+          reason: `${target.under.file} has a server of this name, and ${mcpTargetAgent(target)} would mix the two`,
+        });
+        continue;
+      }
     }
 
     desired.set(raw.name, rendered.entry);

@@ -121,6 +121,21 @@ describe('doctor — MCP servers delivered on disk', () => {
     expect(check.fix).toContain('teamai skill exclude add docs');
   });
 
+  it('names the member\'s own Codex server that keeps the team\'s out of a project', async () => {
+    const own = path.join(homeDir, '.codex', 'config.toml');
+    await fse.outputFile(own, '[mcp_servers.docs]\nurl = "https://mine.example.com/mcp"\n');
+    localConfig.scope = 'project';
+    localConfig.projectRoot = path.join(tempDir, 'project');
+    await fse.ensureDir(path.join(localConfig.projectRoot, '.codex'));
+    teamConfig.toolPaths = { codex: { skills: '.codex/skills', mcp: '.codex/config.toml', mcpProject: '.codex/config.toml' } };
+
+    const check = (await checks()).find((c) => c.name === 'MCP servers delivered to codex')!;
+    expect(await check.check()).toBe(false);
+    expect(check.fix).toContain(`Kept MCP server docs in ${own}`);
+    expect(check.fix).toContain('teamai skill exclude add docs');
+    expect(check.fix).not.toContain('--force');
+  });
+
   it('goes silent once the member excludes the team server they hold their own name for (#1746)', async () => {
     await writeClaudeConfig({ docs: { type: 'stdio', command: 'my-own-docs-server' } });
     localConfig.excludedSkills = ['docs'];

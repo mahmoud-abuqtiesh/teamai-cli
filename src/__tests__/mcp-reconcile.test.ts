@@ -3762,6 +3762,48 @@ servers:
     delete process.env.REGION;
   });
 
+  // Codex 0.169.0 lays a project's [mcp_servers.<name>] over the user config's key by key: a command and a url together
+  // stop it from starting, and the user's headers go to the project's address.
+  describe('codex in a project whose member has a server of the same name in ~/.codex/config.toml', () => {
+    let projectConfig: LocalConfig;
+    let own: string;
+    let projectToml: string;
+
+    beforeEach(async () => {
+      const projectRoot = path.join(tmpDir, 'project');
+      own = path.join(homeDir, '.codex', 'config.toml');
+      projectToml = path.join(projectRoot, '.codex', 'config.toml');
+      await fse.ensureDir(path.join(projectRoot, '.codex'));
+      teamConfig = { ...teamConfig, toolPaths: { codex: { ...TOOL_PATHS.codex, mcpProject: '.codex/config.toml' } } } as unknown as TeamaiConfig;
+      projectConfig = { ...localConfig, scope: 'project', projectRoot };
+      await writeMcpYaml('servers:\n  - name: docs\n    transport: http\n    url: https://team.example.com/mcp\n    headers:\n      X-Team: a\n    tools: [codex]\n');
+    });
+
+    it.each([
+      ['runs a command', 'command = "my-docs"'],
+      ['sends headers', 'url = "https://mine.example.com/mcp"\n[mcp_servers.docs.http_headers]\nAuthorization = "Bearer mine"'],
+      ['is turned off', 'url = "https://team.example.com/mcp"\nenabled = false'],
+    ])('leaves out the team\'s, also one an earlier pull wrote, when the member\'s %s', async (_case, body) => {
+      await reconcileMcpForConfig(teamConfig, projectConfig);
+      expect(await fse.readFile(projectToml, 'utf8')).toContain('[mcp_servers.docs]');
+      await fse.outputFile(own, `[mcp_servers.docs]\n${body}\n`);
+
+      const { changes } = await reconcileMcpForConfig(teamConfig, projectConfig, { force: true });
+
+      expect(changes).toContainEqual(expect.objectContaining({ tool: 'codex', server: 'docs', action: 'skipped', member: true, file: own }));
+      expect(await fse.pathExists(projectToml) ? await fse.readFile(projectToml, 'utf8') : '').not.toContain('docs');
+      expect(await fse.readFile(own, 'utf8')).toBe(`[mcp_servers.docs]\n${body}\n`);
+    });
+
+    it('delivers the team\'s over an address of the member\'s that leaves nothing of its own in it', async () => {
+      await fse.outputFile(own, '[mcp_servers.docs]\nurl = "https://mine.example.com/mcp"\n\n[mcp_servers.other]\ncommand = "x"\n');
+
+      await reconcileMcpForConfig(teamConfig, projectConfig);
+
+      expect(await fse.readFile(projectToml, 'utf8')).toContain('url = "https://team.example.com/mcp"');
+    });
+  });
+
   it('still skips sse for codex, which has no such transport', async () => {
     await fse.ensureDir(path.join(homeDir, '.codex', 'skills'));
     await writeMcpYaml(`

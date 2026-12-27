@@ -98,6 +98,8 @@ teamai pull
 
 `pull` 之后就不再投放这个 server，`teamai doctor` 也不再报它。
 
+在项目里，Codex 会把项目的 `[mcp_servers.<name>]` 逐个 key 叠加到你 `~/.codex/config.toml` 里的同名 server 上。你的 server 有团队 server 没有的 key（比如 `command`、某个 header 或 `enabled`）时，`pull` 不把团队的写进项目的 Codex 配置并给出提示，`teamai doctor` 也会报告。
+
 这份列表按**名字**排，不分类型：排除 `tracker` 会同时排掉团队里叫 `tracker` 的 skill 和 MCP server。
 
 ### 推送本地资源
