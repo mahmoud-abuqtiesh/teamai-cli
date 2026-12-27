@@ -44,8 +44,9 @@ export const HTTP_ENDPOINT_ENVS = ['TEAMAI_HTTP_ENDPOINT', 'TEAMAI_ENDPOINT', 'T
 
 /**
  * Set to `deferred` by a hook command that starts teamai through `~/.teamai/bin` instead of a login shell
- * (builtin-hooks.ts `ensureTeamaiWrapper`). The login shell then runs where nothing waits for it: around the
- * background pass, and around the full dispatch when the fast path cannot take the hook.
+ * (builtin-hooks.ts `ensureTeamaiWrapper`). The login shell then runs around the background pass, where nothing waits
+ * for it, and, unless the tool defers it for every event, around the full dispatch when the fast path cannot take
+ * the hook.
  */
 export const LOGIN_DEFERRED_ENV = 'TEAMAI_HOOK_LOGIN';
 
@@ -64,6 +65,12 @@ const PIPED_PAYLOAD_MAX_BYTES = 16 * 1024;
  * copy against, and git, which runs its handlers inline.
  */
 const FULL_DISPATCH_TOOLS = new Set(['copilot', 'agy', 'git']);
+
+/**
+ * Tools whose foreground dispatch runs without the login shell their hooks defer: those whose
+ * `hooks.loginDeferredEvents` is `all` in TOOLS, which hook-fast-path-posix.test.ts checks this copy against.
+ */
+const LOGIN_FREE_FOREGROUND_TOOLS = new Set(['claude']);
 
 /** The payload fields a session id may come in; without one, the full dispatch derives one the child must share. */
 const SESSION_ID_FIELDS = ['session_id', 'sessionId', 'conversation_id'] as const;
@@ -255,45 +262,64 @@ export async function runHookFastPath(
 }
 
 /**
- * The hook `teamai <argv>` whose command deferred the login shell, as the status it exits with, or null when
- * the command did not (then `runHookFastPath` decides). The same verdicts as the fast path, with the login
- * shell moved behind them: a hook the fast path takes starts its background pass through the login shell and
- * returns, and any other hook runs through the login shell here, as the command installed before did. Every
- * process it starts gets the environment the tool gave the hook.
+ * The hook `teamai <argv>` whose command deferred the login shell, as the status it exits with; `full` when the
+ * full dispatch takes it in this process; or null when the command did not (then `runHookFastPath` decides). The
+ * same verdicts as the fast path, with the login shell moved behind them: a hook the fast path takes starts its
+ * background pass through the login shell and returns, and any other hook runs through the login shell here, as the
+ * command installed before did, or, for a tool in LOGIN_FREE_FOREGROUND_TOOLS, is `full`. Every process it starts
+ * gets the environment the tool gave the hook.
  */
 export async function runLoginDeferredHook(
   argv: readonly string[],
   options: { env: NodeJS.ProcessEnv; platform: NodeJS.Platform; stdin: () => Readable },
-): Promise<number | null> {
+): Promise<number | 'full' | null> {
   if (options.env[LOGIN_DEFERRED_ENV] !== 'deferred' || argv[0] !== 'hook-dispatch') return null;
   const env = hostEnvironment(options.env);
   const verdict = argvVerdict(argv, env, options.platform);
 
   if (verdict.kind === 'skip') return 0;
+  // An event the fast path never takes is deferred only for these tools, so it stands for an instance's own name too.
+  const loginFree = options.platform !== 'win32' && (LOGIN_FREE_FOREGROUND_TOOLS.has(argv[3] ?? '') || !FAST_EVENTS.some((event) => event === argv[1]));
 
-  if (verdict.kind === 'full') return runThroughLoginShell({ argv, env, stdin: null });
+  if (verdict.kind === 'full') return loginFree ? 'full' : runThroughLoginShell({ argv, env, stdin: null });
   const raw = await readStdin(options.stdin());
   const { event, tool, matcher } = verdict.hook;
   const child = childPayload(raw);
+  const inForeground = child === null || (event === 'prompt-submit' && promptAnswersInForeground(child.sessionId, env));
+  const enrolled = child !== null && event === 'prompt-submit' ? loginSawEnrolment(child.sessionId, raw) : false;
 
-  if (child === null || (event === 'prompt-submit' && (promptAnswersInForeground(child.sessionId, env) || !loginSawNoEnrolment(child.sessionId, raw)))) {
-    return runThroughLoginShell({ argv, env, stdin: raw });
+  // An HTTP endpoint only the login environment sets is the one thing such a tool's foreground cannot do without.
+  if (loginFree ? enrolled === true && !isHttpEnrolled(env) : inForeground || enrolled !== false) return runThroughLoginShell({ argv, env, stdin: raw });
+
+  if (inForeground) {
+    handOffHookStdin(raw);
+
+    return 'full';
   }
 
-  const payloadFile = Buffer.byteLength(child.payload) > PIPED_PAYLOAD_MAX_BYTES ? writePayloadFile(child.payload) : null;
+  await startLoginBackgroundPass({ event, tool, matcher }, child.payload, { env });
+  writeToFile('DEBUG', `[hook-dispatch] ${event}/${tool} fast path`);
+
+  return 0;
+}
+
+/** Start the background pass of a hook that deferred its login shell: teamai as a login bash started in `cwd` finds it. */
+export async function startLoginBackgroundPass(
+  { event, tool, matcher }: { event: string; tool: string; matcher: string },
+  payload: string,
+  options: { env?: NodeJS.ProcessEnv; cwd?: string },
+): Promise<void> {
+  const payloadFile = Buffer.byteLength(payload) > PIPED_PAYLOAD_MAX_BYTES ? writePayloadFile(payload) : null;
 
   const started = await spawnBackgroundChild(
     'bash',
     [...LOGIN_SHELL_ARGS, 'hook-dispatch', event, '--tool', tool, '--bg-only', ...(matcher === '*' ? [] : ['--matcher', matcher]), ...(payloadFile === null ? [] : ['--stdin-file', payloadFile])],
-    payloadFile === null ? child.payload : '',
-    env,
+    payloadFile === null ? payload : '',
+    options,
   );
 
   // The background pass removes the file it reads; one that never started cannot.
   if (!started && payloadFile !== null) fs.rmSync(payloadFile, { force: true });
-  writeToFile('DEBUG', `[hook-dispatch] ${event}/${tool} fast path`);
-
-  return 0;
 }
 
 /** What a pass inside the login environment last saw of this session's HTTP enrolment (recordLoginEnrolment). */
@@ -329,11 +355,11 @@ export function recordLoginEnrolment(raw: string, env: NodeJS.ProcessEnv): void 
   }
 }
 
-/** Whether a pass inside the login environment saw no HTTP enrolment for this session from the cwd `raw` names. */
-function loginSawNoEnrolment(sessionId: string, raw: string): boolean {
+/** Whether a pass inside the login environment saw an HTTP enrolment for this session from the cwd `raw` names, or null when none looked. */
+function loginSawEnrolment(sessionId: string, raw: string): boolean | null {
   const recorded = jsonObjectFields(readTextFile(loginEnrolmentFile(sessionId)) ?? '');
 
-  return recorded !== null && recorded.get('enrolled') === false && recorded.get('cwd') === jsonObjectFields(raw)?.get('cwd');
+  return recorded !== null && recorded.get('cwd') === jsonObjectFields(raw)?.get('cwd') ? recorded.get('enrolled') !== false : null;
 }
 
 /** `env` as the tool gave it to the hook: without the marker. */
@@ -372,9 +398,9 @@ function writePayloadFile(payload: string): string | null {
  * The detached child, in its own process group, once its stdin is flushed: the hook then exits without waiting for
  * it. False when it could not be started.
  */
-async function spawnBackgroundChild(command: string, args: string[], stdin: string, env?: NodeJS.ProcessEnv): Promise<boolean> {
+async function spawnBackgroundChild(command: string, args: string[], stdin: string, options: { env?: NodeJS.ProcessEnv; cwd?: string } = {}): Promise<boolean> {
   try {
-    const child = spawn(command, args, { detached: true, stdio: ['pipe', 'ignore', 'ignore'], env });
+    const child = spawn(command, args, { detached: true, stdio: ['pipe', 'ignore', 'ignore'], ...options });
 
     const started = new Promise<boolean>((resolve) => {
       child.once('spawn', () => resolve(true));

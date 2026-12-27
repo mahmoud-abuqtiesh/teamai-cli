@@ -52,17 +52,23 @@ function withoutRetiredHooks(value: unknown): unknown {
   return value;
 }
 
-/** Keep the fixture comparison aligned with the Codex statusMessage label (#1848): each built-in entry carries `teamai-<Event>`. */
-function labelCodexHooks(value: unknown): unknown {
+/** `value` with the fields `added` names for its event on each built-in entry. */
+function withHookFields(value: unknown, added: (event: string) => Record<string, unknown>): unknown {
   const config = value as { hooks: Record<string, { hooks: Record<string, unknown>[] }[]> };
   return {
     ...config,
     hooks: Object.fromEntries(Object.entries(config.hooks).map(([event, matchers]) => [
       event,
-      matchers.map((matcher) => ({ ...matcher, hooks: matcher.hooks.map((hook) => ({ ...hook, statusMessage: `teamai-${event}` })) })),
+      matchers.map((matcher) => ({ ...matcher, hooks: matcher.hooks.map((hook) => ({ ...hook, ...added(event) })) })),
     ])),
   };
 }
+
+/** Keep the fixture comparison aligned with the Codex statusMessage label (#1848): each built-in entry carries `teamai-<Event>`. */
+const labelCodexHooks = (value: unknown) => withHookFields(value, (event) => ({ statusMessage: `teamai-${event}` }));
+
+/** Keep the fixture comparison aligned with the timeout each Claude Code entry carries. */
+const timeClaudeHooks = (value: unknown) => withHookFields(value, (event) => ({ timeout: event === 'PostToolUse' || event === 'UserPromptSubmit' ? 10 : 15 }));
 
 /** Keep the fixture comparison aligned with the Codex commandWindows migration. */
 function currentCodexWindows(value: unknown): unknown {
@@ -99,8 +105,8 @@ describe('reconcile retires the Skill dispatch hook (#1221)', () => {
     const after = fs.readFileSync(settings, 'utf-8');
     // ZCode intentionally upgrades -lc to its clean process runner (#1221).
     if (name !== 'zcode') {
-      const expected = name === 'codex' ? currentCodexWindows(labelCodexHooks(withoutRetiredHooks(JSON.parse(before)))) : withoutRetiredHooks(JSON.parse(before));
-      expect(JSON.parse(after)).toEqual(expected);
+      const kept = withoutRetiredHooks(JSON.parse(before));
+      expect(JSON.parse(after)).toEqual(name === 'codex' ? currentCodexWindows(labelCodexHooks(kept)) : name === 'claude' ? timeClaudeHooks(kept) : kept);
     }
     await expect(after).toMatchFileSnapshot(path.join(FIXTURES, `${name}.after.json`));
   });

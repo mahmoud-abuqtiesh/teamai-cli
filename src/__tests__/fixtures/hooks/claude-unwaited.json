@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash -lc \"teamai hook-dispatch session-start --tool claude 2>/dev/null\" || true"
+            "command": "if [ -x \"$HOME/.teamai/bin/teamai\" ]; then TEAMAI_HOOK_LOGIN=deferred \"$HOME/.teamai/bin/teamai\" hook-dispatch session-start --tool claude 2>/dev/null; else bash -lc \"teamai hook-dispatch session-start --tool claude 2>/dev/null\"; fi || true",
+            "timeout": 15
           }
         ],
         "description": "[teamai] Hook dispatch session-start"
@@ -18,7 +19,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash -lc \"teamai hook-dispatch stop --tool claude 2>/dev/null\" || true"
+            "command": "if [ -x \"$HOME/.teamai/bin/teamai\" ]; then TEAMAI_HOOK_LOGIN=deferred \"$HOME/.teamai/bin/teamai\" hook-dispatch stop --tool claude 2>/dev/null; else bash -lc \"teamai hook-dispatch stop --tool claude 2>/dev/null\"; fi || true",
+            "timeout": 15
           }
         ],
         "description": "[teamai] Hook dispatch stop"
@@ -31,6 +33,7 @@
           {
             "type": "command",
             "command": "bash -lc \"teamai hook-dispatch post-tool-use --tool claude 2>/dev/null\" || true",
+            "timeout": 10,
             "async": true
           }
         ],
@@ -41,7 +44,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash -lc \"teamai hook-dispatch post-tool-use --tool claude 2>/dev/null\" || true"
+            "command": "if [ -x \"$HOME/.teamai/bin/teamai\" ]; then TEAMAI_HOOK_LOGIN=deferred \"$HOME/.teamai/bin/teamai\" hook-dispatch post-tool-use --tool claude 2>/dev/null; else bash -lc \"teamai hook-dispatch post-tool-use --tool claude 2>/dev/null\"; fi || true",
+            "timeout": 10
           }
         ],
         "description": "[teamai] Hook dispatch post-tool-use wildcard for TodoWrite"
@@ -53,7 +57,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "if [ -x \"$HOME/.teamai/bin/teamai\" ]; then TEAMAI_HOOK_LOGIN=deferred \"$HOME/.teamai/bin/teamai\" hook-dispatch prompt-submit --tool claude 2>/dev/null; else bash -lc \"teamai hook-dispatch prompt-submit --tool claude 2>/dev/null\"; fi || true"
+            "command": "if [ -x \"$HOME/.teamai/bin/teamai\" ]; then TEAMAI_HOOK_LOGIN=deferred \"$HOME/.teamai/bin/teamai\" hook-dispatch prompt-submit --tool claude 2>/dev/null; else bash -lc \"teamai hook-dispatch prompt-submit --tool claude 2>/dev/null\"; fi || true",
+            "timeout": 10
           }
         ],
         "description": "[teamai] Hook dispatch prompt-submit"
@@ -65,7 +70,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash -lc \"teamai hook-dispatch subagent-stop --tool claude 2>/dev/null\" || true"
+            "command": "if [ -x \"$HOME/.teamai/bin/teamai\" ]; then TEAMAI_HOOK_LOGIN=deferred \"$HOME/.teamai/bin/teamai\" hook-dispatch subagent-stop --tool claude 2>/dev/null; else bash -lc \"teamai hook-dispatch subagent-stop --tool claude 2>/dev/null\"; fi || true",
+            "timeout": 15
           }
         ],
         "description": "[teamai] Hook dispatch subagent-stop"

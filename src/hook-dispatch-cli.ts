@@ -32,7 +32,7 @@ import { deriveDispatchSessionId } from './utils/session-id.js';
 import { claudeHookRunsInAnotherHost } from './claude-hook-host.js';
 import { claimCopilotHookEvent } from './copilot-hook-claim.js';
 import { launchedBy, LAUNCH_PAYLOAD_KEY, launchEnv, readLaunch, SESSION_RUN_PAYLOAD_KEY, sessionRun } from './launch-context.js';
-import { isHttpEnrolled, recordLoginEnrolment } from './hook-fast-path.js';
+import { isHttpEnrolled, LOGIN_DEFERRED_ENV, recordLoginEnrolment, startLoginBackgroundPass } from './hook-fast-path.js';
 import { channelsOf, toolOf } from './tool-registry.js';
 import { readStdin, takeHandedOffHookStdin } from './utils/hook-stdin.js';
 import { isSelfMode } from './types.js';
@@ -486,6 +486,9 @@ async function runHookDispatch(
 
   if (launcher && launcher !== 'workflow') return;
   const { bgOnly = false, stdinFile } = options;
+  // A hook that deferred its login shell (hook-fast-path.ts runLoginDeferredHook): only its background pass gets one.
+  const loginDeferred = process.env[LOGIN_DEFERRED_ENV] === 'deferred';
+  delete process.env[LOGIN_DEFERRED_ENV];
   setStderrOnly(true);
 
   // A parent killed before its child starts leaves its payload behind, and no
@@ -559,9 +562,9 @@ async function runHookDispatch(
     const known = toolOf(tool);
     const teamConfig = localConfig && !fromGit && (known === undefined || known.instance !== undefined) ? await (await import('./config.js')).loadTeamConfig(localConfig.repo.localPath, localConfig) : null;
 
-    // This pass runs inside the login environment: it tells a later prompt whose command deferred that environment
-    // whether the machine syncs over HTTP (hook-fast-path.ts runLoginDeferredHook).
-    if ((process.platform !== 'win32' || findGitBashWindows() !== null) && channelsOf(tool).hooks.loginDeferrable) recordLoginEnrolment(raw, process.env);
+    // Inside the login environment, this pass tells a later prompt whose command deferred that environment whether the
+    // machine syncs over HTTP (hook-fast-path.ts runLoginDeferredHook).
+    if (!loginDeferred && (process.platform !== 'win32' || findGitBashWindows() !== null) && channelsOf(tool).hooks.loginDeferrable) recordLoginEnrolment(raw, process.env);
 
     // The detached pull needs the same directory as the capture, even when SessionStart omitted cwd.
     const sessionStartCwd = event === 'session-start' && localConfig ? inheritedCwd : undefined;
@@ -685,7 +688,11 @@ async function runHookDispatch(
       // The background pass reads a workflow launch from the payload, never from its own environment, which a child
       // started through WMI does not inherit. Only this process's environment can set it (#1176); null says it has none.
       stdin[LAUNCH_PAYLOAD_KEY] = launchPayload();
-      settling = spawnBackground(event, tool, matcher, JSON.stringify(stdin), cwd);
+      const payload = JSON.stringify(stdin);
+
+      settling = loginDeferred
+        ? startLoginBackgroundPass({ event, tool, matcher }, payload, { cwd: inheritedCwd })
+        : spawnBackground(event, tool, matcher, payload, cwd);
     }
 
     // Grok fires an extra Stop when the session closes. Nothing is left to continue, the host waits at most

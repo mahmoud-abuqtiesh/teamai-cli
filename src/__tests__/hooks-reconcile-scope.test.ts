@@ -1250,7 +1250,7 @@ describe('reconcileTeamHooksForConfig — the form of Claude Code\'s PostToolUse
     + 'else bash -lc "teamai hook-dispatch post-tool-use --tool claude 2>/dev/null"; fi || true';
   const UNWAITED = [
     { matcher: '^(?!TodoWrite$).*$', command: COMMAND, async: true },
-    { matcher: 'TodoWrite', command: COMMAND },
+    { matcher: 'TodoWrite', command: LOGIN_DEFERRED_COMMAND },
   ];
   const WAITED = [{ matcher: '*', command: COMMAND }];
   const LOGIN_DEFERRED = [{ matcher: '*', command: LOGIN_DEFERRED_COMMAND }];
@@ -1632,10 +1632,11 @@ describe('reconcileTeamHooksForConfig — the form of Codex\'s hook entries', ()
 });
 
 describe('reconcileTeamHooksForConfig — the form of the internal variants\' hook entries', () => {
-  // Each behaves as its original, with no version floor: login-deferred on POSIX, never unwaited.
+  // Each behaves as its original, with no version floor: login-deferred on POSIX, never unwaited. Claude Code alone
+  // defers every event (`loginDeferredEvents`), so its variants share the fixture of one of them.
   const VARIANTS = [
-    { tool: 'claude-internal', original: 'claude', settings: '.claude-internal/settings.json' },
-    { tool: 'tclaude', original: 'claude', settings: '.tclaude/settings.json' },
+    { tool: 'claude-internal', original: 'claude-internal', settings: '.claude-internal/settings.json' },
+    { tool: 'tclaude', original: 'claude-internal', settings: '.tclaude/settings.json' },
     { tool: 'codex-internal', original: 'codex', settings: '.codex-internal/hooks.json' },
     { tool: 'tcodex', original: 'codex', settings: '.tcodex/hooks.json' },
   ] as const;

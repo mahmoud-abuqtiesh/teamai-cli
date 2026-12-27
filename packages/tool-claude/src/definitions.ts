@@ -54,6 +54,7 @@ export const tools = {
       unwaitedSince: '2.1.119',
       // `/bin/sh -c`, not a login shell: run on 2.1.322, macOS; Linux `sh -c` as documented.
       loginDeferrable: true,
+      loginDeferredEvents: 'all',
     },
     sessions: ['claude-code'],
     launch: 'claude',

@@ -351,6 +351,13 @@ export type HooksChannels = {
    * Absent: no run shows it.
    */
   readonly loginDeferrable?: true;
+  /**
+   * `all`: with `loginDeferrable`, every built-in the tool waits for starts teamai without a login shell, so one that
+   * hangs in the member's profile holds no session. src/hook-fast-path.ts keeps a copy of this list, which
+   * hook-fast-path-posix.test.ts checks against this field. Absent: the PostToolUse and UserPromptSubmit entries only, and
+   * what those answer in the foreground still waits for the login shell.
+   */
+  readonly loginDeferredEvents?: 'all';
 };
 
 /**

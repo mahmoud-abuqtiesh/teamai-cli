@@ -4,9 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { LAUNCHED_BY_ENV, LOGIN_DEFERRED_ENV, runLoginDeferredHook } from '../hook-fast-path.js';
+import { channelsOf } from '../tool-registry.js';
+import { TOOL_IDS } from '../tools.js';
+import { takeHandedOffHookStdin } from '../utils/hook-stdin.js';
 
 const READ = ['hook-dispatch', 'post-tool-use', '--tool', 'claude'];
 const PROMPT = ['hook-dispatch', 'prompt-submit', '--tool', 'claude'];
+/** The same hook of a tool that defers the login shell of those two events only. */
+const ofCodex = (argv: string[]) => argv.map((arg) => (arg === 'claude' ? 'codex' : arg));
 
 // A hook command that deferred its login shell starts teamai through ~/.teamai/bin; the login shell then runs where
 // nothing waits for it. A fake `bash` records how it was started: its argv, its stdin, the marker and PATH.
@@ -71,15 +76,27 @@ describe('runLoginDeferredHook', () => {
   });
 
   it.each([
-    { name: 'an argv the fast path never takes', argv: SESSION_START, platform: 'darwin' as const },
+    { name: 'an argv the fast path never takes', argv: ofCodex([...READ, '--matcher', 'TodoWrite']), platform: 'darwin' as const },
     { name: 'any hook on Windows', argv: READ, platform: 'win32' as const },
   ])('hands $name to a login shell in the foreground, without the marker, and returns its status', async ({ argv, platform }) => {
     expect(await runLoginDeferredHook(argv, { env: marked(), platform, stdin: never })).toBe(7);
     expect(await bashCall(false)).toEqual({ argv: [...LOGIN, ...argv], marker: 'unset', path: base.PATH, stdin: null });
   });
 
+  // The fast path cannot load the tool table, so its list of these tools is a copy of `hooks.loginDeferredEvents`.
+  it.each(TOOL_IDS)('leaves what %s waits for to the full dispatch, with no login shell, exactly when TOOLS says every event defers it', async (tool) => {
+    const argv = ['hook-dispatch', 'post-tool-use', '--tool', tool, '--matcher', 'TodoWrite'];
+
+    expect(await runLoginDeferredHook(argv, { env: marked(), platform: 'darwin', stdin: never })).toBe(channelsOf(tool).hooks.loginDeferredEvents === 'all' ? 'full' : 7);
+  });
+
+  it.each(['claude', 'acme-claude'])('leaves a session start of %s to the full dispatch, and starts no shell', async (tool) => {
+    expect(await runLoginDeferredHook(['hook-dispatch', 'session-start', '--tool', tool], { env: marked(), platform: 'darwin', stdin: never })).toBe('full');
+    expect(await bashCall(false)).toBeNull();
+  });
+
   it('returns 127 when no bash is on PATH', async () => {
-    expect(await runLoginDeferredHook(SESSION_START, { env: marked({ PATH: path.join(scratch, 'empty') }), platform: 'darwin', stdin: never })).toBe(127);
+    expect(await runLoginDeferredHook(ofCodex([...READ, '--matcher', 'TodoWrite']), { env: marked({ PATH: path.join(scratch, 'empty') }), platform: 'darwin', stdin: never })).toBe(127);
   });
 
   it('starts the background pass through a detached login shell with the payload, and returns at once', async () => {
@@ -115,12 +132,21 @@ describe('runLoginDeferredHook', () => {
   it('hands a TodoWrite call to a login shell in the foreground with the same stdin, and returns its status', async () => {
     const payload = JSON.stringify({ session_id: 's-1', tool_name: 'TodoWrite' });
 
-    expect(await runLoginDeferredHook(READ, { env: marked({ FAKE_READ_STDIN: '1' }), platform: 'darwin', stdin: stdinOf(payload) })).toBe(7);
-    expect(await bashCall(false)).toEqual({ argv: [...LOGIN, ...READ], marker: 'unset', path: base.PATH, stdin: payload });
+    expect(await runLoginDeferredHook(ofCodex(READ), { env: marked({ FAKE_READ_STDIN: '1' }), platform: 'darwin', stdin: stdinOf(payload) })).toBe(7);
+    expect(await bashCall(false)).toEqual({ argv: [...LOGIN, ...ofCodex(READ)], marker: 'unset', path: base.PATH, stdin: payload });
+  });
+
+  it('hands a TodoWrite call of Claude Code to the full dispatch with the same stdin, and starts no shell', async () => {
+    const payload = JSON.stringify({ session_id: 's-1', tool_name: 'TodoWrite' });
+
+    expect(await runLoginDeferredHook(READ, { env: marked(), platform: 'darwin', stdin: stdinOf(payload) })).toBe('full');
+    expect(takeHandedOffHookStdin()).toBe(payload);
+    expect(await bashCall(false)).toBeNull();
   });
 
   // The foreground of this form has no login environment, so it cannot see an endpoint variable the profile or the team
-  // env sets: a prompt takes the fast path only on what a pass inside that environment recorded for this session and cwd.
+  // env sets. Of a tool that waits for that environment, a prompt takes the fast path only on what a pass inside it
+  // recorded for this session and cwd; Claude Code's waits for it only on a record that the machine is enrolled.
   describe('a prompt', () => {
     const PAYLOAD = JSON.stringify({ session_id: 's-1', cwd: '/work/a', prompt: 'hello' });
     const writeRecord = (cwd: string, enrolled: boolean) => {
@@ -135,23 +161,45 @@ describe('runLoginDeferredHook', () => {
       expect(await bashCall(true)).toEqual({ argv: [...LOGIN, ...PROMPT, '--bg-only'], marker: 'unset', path: base.PATH, stdin: PAYLOAD });
     });
 
-    it.each([
-      { name: 'with no record', setUp: () => {} },
-      { name: 'whose record says enrolled', setUp: () => writeRecord('/work/a', true) },
-      { name: 'from another cwd than the record\'s, as after EnterWorktree', setUp: () => writeRecord('/work/b', false) },
+    const BACKGROUND = { returns: 0, bash: [...LOGIN, ...PROMPT, '--bg-only'], handedOff: undefined };
+    const LOGIN_SHELL = { returns: 7, bash: [...LOGIN, ...PROMPT], handedOff: undefined };
+    const FULL_DISPATCH = { returns: 'full', bash: undefined, handedOff: PAYLOAD };
+
+    describe.each([
+      { name: 'with no record', setUp: () => {}, claude: BACKGROUND },
+      { name: 'whose record says enrolled', setUp: () => writeRecord('/work/a', true), claude: LOGIN_SHELL },
+      {
+        name: 'whose record says enrolled, on a machine with a stored HTTP source',
+        setUp: () => {
+          writeRecord('/work/a', true);
+          fs.mkdirSync(path.join(scratch, 'home', '.teamai', 'local-agent'), { recursive: true });
+          fs.writeFileSync(path.join(scratch, 'home', '.teamai', 'local-agent', 'config.json'), '{}');
+        },
+        claude: FULL_DISPATCH,
+      },
+      { name: 'from another cwd than the record\'s, as after EnterWorktree', setUp: () => writeRecord('/work/b', false), claude: BACKGROUND },
       {
         name: 'with a hint waiting for it',
+        claude: FULL_DISPATCH,
         setUp: () => {
           writeRecord('/work/a', false);
           fs.mkdirSync(path.join(scratch, 'home', '.teamai', 'package-hints'), { recursive: true });
           fs.writeFileSync(path.join(scratch, 'home', '.teamai', 'package-hints', 's-1.pending.json'), '{}');
         },
       },
-    ])('hands a prompt $name to a login shell in the foreground with the same stdin', async ({ setUp }) => {
-      setUp();
+    ])('$name', ({ setUp, claude }) => {
+      beforeEach(() => setUp());
 
-      expect(await runLoginDeferredHook(PROMPT, { env: marked({ FAKE_READ_STDIN: '1' }), platform: 'darwin', stdin: stdinOf(PAYLOAD) })).toBe(7);
-      expect(await bashCall(false)).toEqual({ argv: [...LOGIN, ...PROMPT], marker: 'unset', path: base.PATH, stdin: PAYLOAD });
+      it('goes to a login shell in the foreground with the same stdin', async () => {
+        expect(await runLoginDeferredHook(ofCodex(PROMPT), { env: marked({ FAKE_READ_STDIN: '1' }), platform: 'darwin', stdin: stdinOf(PAYLOAD) })).toBe(7);
+        expect(await bashCall(false)).toEqual({ argv: [...LOGIN, ...ofCodex(PROMPT)], marker: 'unset', path: base.PATH, stdin: PAYLOAD });
+      });
+
+      it('of Claude Code goes where nothing waits for the login shell unless it must', async () => {
+        expect(await runLoginDeferredHook(PROMPT, { env: marked({ FAKE_READ_STDIN: '1' }), platform: 'darwin', stdin: stdinOf(PAYLOAD) })).toBe(claude.returns);
+        expect((await bashCall(claude.bash !== undefined))?.argv).toEqual(claude.bash);
+        expect(takeHandedOffHookStdin()).toBe(claude.handedOff);
+      });
     });
   });
 });

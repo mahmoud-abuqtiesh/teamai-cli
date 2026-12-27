@@ -451,7 +451,7 @@ interface BuiltinHookSpec {
   dispatchEvent: string;
   /** matcher ("*" = wildcard, no --matcher arg, omitted in Cursor output). */
   matcher: string;
-  /** Per-hook timeout in seconds (rendered for Cursor and WorkBuddy). */
+  /** Per-hook timeout in seconds, for the tools `renderBuiltinDefs` writes one for. */
   timeoutSec: number;
 }
 
@@ -516,11 +516,11 @@ const SUBAGENT_START_SPEC: BuiltinHookSpec = {
 /**
  * Build the built-in hook definitions for a tool.
  *
- * Tool-specific by design: Cursor, WorkBuddy, CodeBuddy and the Codex family
- * entries carry per-hook timeouts so a slow dispatch cannot hang the host (or,
- * for Codex, get killed by its own shorter default instead — #1070); only
- * Claude entries carry no timeout. The reconcile engine renders the same
- * HookDef into each tool's on-disk shape.
+ * Tool-specific by design: Claude Code, Cursor, WorkBuddy, CodeBuddy and the
+ * Codex family entries carry per-hook timeouts so a slow dispatch cannot hang
+ * the host (Claude Code waits 600 s by default) or, for Codex, get killed by
+ * its own shorter default instead (#1070). The reconcile engine renders the
+ * same HookDef into each tool's on-disk shape.
  *
  * GUI tools (WorkBuddy, CodeBuddy) use the wrapper dispatch command so their
  * hook subprocesses can find `teamai` even without the user's full PATH.
@@ -609,7 +609,7 @@ function renderBuiltinDefs(tool: string, specs: BuiltinHookSpec[], form: Builtin
   const base = baseToolOf(tool);
   // ZCode renders per-event timeouts from the ZCODE_TIMEOUT_MS table in its own
   // writer (toZcodeEntry), so def.timeout stays unset for it.
-  const withTimeout = base === 'cursor' || base === 'copilot' || base === 'workbuddy' || base === 'codebuddy' || base === 'joycode' || base === 'grok' || isCodexTool(tool);
+  const withTimeout = base === 'claude' || base === 'cursor' || base === 'copilot' || base === 'workbuddy' || base === 'codebuddy' || base === 'joycode' || base === 'grok' || isCodexTool(tool);
 
   const buildCommand = base === 'zcode'
     ? getRawDispatchCommand
@@ -642,7 +642,7 @@ function renderBuiltinDefs(tool: string, specs: BuiltinHookSpec[], form: Builtin
 
     if (spec.event === 'UserPromptSubmit') return [loginDeferred];
 
-    if (spec.key !== POST_TOOL_USE_WILDCARD_KEY) return [{ ...def, description }];
+    if (spec.key !== POST_TOOL_USE_WILDCARD_KEY) return [channelsOf(tool).hooks.loginDeferredEvents === 'all' ? loginDeferred : { ...def, description }];
 
     // An unwaited entry is not waited for at all, so it keeps today's command.
     if (!form.unwaited) return [loginDeferred];
@@ -653,7 +653,7 @@ function renderBuiltinDefs(tool: string, specs: BuiltinHookSpec[], form: Builtin
     // Both entries keep the wildcard's key, so a team that disables or times it still covers every tool call.
     return [
       { ...def, matcher: UNWAITED_POST_TOOL_USE_MATCHER, async: true, description },
-      { ...def, matcher: 'TodoWrite', description: `${TEAMAI_HOOK_DESCRIPTION_PREFIX} ${spec.key} for TodoWrite` },
+      { ...loginDeferred, matcher: 'TodoWrite', description: `${description} for TodoWrite` },
     ];
   });
 }

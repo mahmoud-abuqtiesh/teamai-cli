@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { builtinHookDefs } from '../../builtin-hooks.js';
 import { projectSlug } from '../../utils/partition.js';
 
 const cli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../dist/index.js');
@@ -225,10 +226,11 @@ describe.skipIf(process.platform === 'win32')('hook fast path (#1788, real CLI)'
       env = { ...toolEnv, PATH: '/usr/bin:/bin', NODE_OPTIONS: `--require ${preload}`, GIT_TRACE2_EVENT: trace };
     });
 
+    const runCommand = (command: string, payload: object) => spawnSync('/bin/sh', ['-c', command], { cwd: project, env, input: JSON.stringify(payload), encoding: 'utf8', timeout: 30_000 });
     const deferred = (event: string, payload: object) => {
       const command = `if [ -x "$HOME/.teamai/bin/teamai" ]; then TEAMAI_HOOK_LOGIN=deferred "$HOME/.teamai/bin/teamai" hook-dispatch ${event} --tool claude 2>/dev/null; else bash -lc "teamai hook-dispatch ${event} --tool claude 2>/dev/null"; fi || true`;
       fs.rmSync(trace, { force: true });
-      const result = spawnSync('/bin/sh', ['-c', command], { cwd: project, env, input: JSON.stringify(payload), encoding: 'utf8', timeout: 30_000 });
+      const result = runCommand(command, payload);
       const returned = new Date().toISOString();
 
       return { result, gitBeforeReturn: () => (fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [])
@@ -260,29 +262,44 @@ describe.skipIf(process.platform === 'win32')('hook fast path (#1788, real CLI)'
       expect(fs.readFileSync(nodeLog, 'utf8').trim().split('\n').sort()).toEqual(['bg from-login-shell', 'fg unset']);
     });
 
-    it('answers a first prompt in the login shell, which records the session, and takes the fast path from the next one', async () => {
+    // `ssh-add -l` in a profile waits for minutes on a forwarded agent whose connection died. The payload is over what a pipe holds.
+    it.each(builtinHookDefs('claude', { unwaited: true, loginDeferred: true }).filter((def) => !def.async))('returns from Claude Code\'s $event entry for $matcher while the login shell hangs', ({ event, matcher, command }) => {
+      fs.appendFileSync(profile, 'while [ -e "$HOME/.profile" ]; do sleep 0.1; done; exit\n');
+
+      const result = runCommand(command, { ...prompt(), hook_event_name: event, ...(event === 'PostToolUse' ? { tool_name: matcher } : {}), last_assistant_message: 'x'.repeat(300 * 1024) });
+
+      expect(result.signal).toBeNull();
+      expect(result.status, result.stderr).toBe(0);
+    });
+
+    it('runs a Stop\'s foreground without the login shell and its background pass in it, and records nothing about that shell', async () => {
+      const { result } = deferred('stop', { ...prompt(), hook_event_name: 'Stop' });
+
+      expect(result.status, result.stderr).toBe(0);
+      await waitForLog(/\[hook-dispatch\] stop\/claude background: \d+ms total/);
+      expect(await nodes(2)).toEqual(['bg from-login-shell', 'fg unset']);
+      expect(record).toThrow('ENOENT');
+    });
+
+    it('takes the fast path from the first prompt, whose background pass records the session', async () => {
       const first = deferred('prompt-submit', prompt());
 
       expect(first.result.status, first.result.stderr).toBe(0);
+      expect(first.gitBeforeReturn()).toBe(0);
       await waitForLog(/prompt-submit\/claude background: \d+ms total/);
       expect(record()).toEqual({ cwd: project, enrolled: false });
-      // The wrapper's Node, then teamai in the login shell in the foreground, which starts the background pass.
-      expect(await nodes(3)).toEqual(['bg from-login-shell', 'fg from-login-shell', 'fg unset']);
-
-      const second = deferred('prompt-submit', prompt());
-
-      expect(second.result.status, second.result.stderr).toBe(0);
-      expect(second.gitBeforeReturn()).toBe(0);
       expect(await nodes(2)).toEqual(['bg from-login-shell', 'fg unset']);
     });
 
-    it('answers every prompt in the foreground for a member whose HTTP endpoint only the profile sets', async () => {
+    it('answers prompts in the login shell for a member whose HTTP endpoint only the profile sets, once a background pass saw it', async () => {
       fs.appendFileSync(profile, 'export TEAMAI_HTTP_ENDPOINT=http://127.0.0.1:9\n');
-
-      for (let run = 0; run < 3; run++) expect(deferred('prompt-submit', prompt()).result.status).toBe(0);
-
-      expect(fastPaths()).toBe(0);
+      expect(deferred('prompt-submit', prompt()).result.status).toBe(0);
+      await waitForLog(/prompt-submit\/claude background: \d+ms total/);
       expect(record()).toEqual({ cwd: project, enrolled: true });
+
+      for (let run = 0; run < 2; run++) expect(deferred('prompt-submit', prompt()).result.status).toBe(0);
+
+      expect(fastPaths()).toBe(1);
     });
   });
 });

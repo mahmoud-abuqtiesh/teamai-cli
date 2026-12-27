@@ -6,7 +6,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash -lc \"teamai hook-dispatch session-start --tool claude 2>/dev/null\" || true"
+            "command": "bash -lc \"teamai hook-dispatch session-start --tool claude 2>/dev/null\" || true",
+            "timeout": 15
           }
         ],
         "description": "[teamai] Hook dispatch session-start"
@@ -18,7 +19,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash -lc \"teamai hook-dispatch stop --tool claude 2>/dev/null\" || true"
+            "command": "bash -lc \"teamai hook-dispatch stop --tool claude 2>/dev/null\" || true",
+            "timeout": 15
           }
         ],
         "description": "[teamai] Hook dispatch stop"
@@ -30,7 +32,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash -lc \"teamai hook-dispatch post-tool-use --tool claude 2>/dev/null\" || true"
+            "command": "bash -lc \"teamai hook-dispatch post-tool-use --tool claude 2>/dev/null\" || true",
+            "timeout": 10
           }
         ],
         "description": "[teamai] Hook dispatch post-tool-use wildcard"
@@ -42,7 +45,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash -lc \"teamai hook-dispatch prompt-submit --tool claude 2>/dev/null\" || true"
+            "command": "bash -lc \"teamai hook-dispatch prompt-submit --tool claude 2>/dev/null\" || true",
+            "timeout": 10
           }
         ],
         "description": "[teamai] Hook dispatch prompt-submit"
@@ -54,7 +58,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash -lc \"teamai hook-dispatch subagent-stop --tool claude 2>/dev/null\" || true"
+            "command": "bash -lc \"teamai hook-dispatch subagent-stop --tool claude 2>/dev/null\" || true",
+            "timeout": 15
           }
         ],
         "description": "[teamai] Hook dispatch subagent-stop"

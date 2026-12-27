@@ -2,15 +2,15 @@ import module from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { runHookFastPath, runLoginDeferredHook } from './hook-fast-path.js';
 
-// A hook whose command deferred the login shell is answered here in every case (#1788).
+// A hook whose command deferred the login shell is answered here, or is the full dispatch's (#1788).
 const deferred = await runLoginDeferredHook(process.argv.slice(2), { env: process.env, platform: process.platform, stdin: () => process.stdin });
 
-if (deferred !== null) process.exit(deferred);
+if (deferred !== null && deferred !== 'full') process.exit(deferred);
 
 // A hook whose handlers all run in the background exits here, before the CLI
 // bundle loads: loading it was most of what a tool call kept the agent
 // waiting for (#1788). Anything else falls through to the CLI.
-const hook = await runHookFastPath(process.argv.slice(2), {
+const hook = deferred ?? await runHookFastPath(process.argv.slice(2), {
   env: process.env,
   platform: process.platform,
   stdin: () => process.stdin,

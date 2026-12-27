@@ -80,15 +80,11 @@ describe('builtinHookDefs — unified built-in hook model', () => {
     expect(builtinHookDefs('claude').some((d) => d.event === 'SessionEnd')).toBe(false);
   });
 
-  it('Claude defs carry no timeout; Cursor and the Codex family carry per-hook timeouts (#1070)', () => {
-    expect(builtinHookDefs('claude').every((d) => d.timeout === undefined)).toBe(true);
-    const cursor = builtinHookDefs('cursor');
-    expect(cursor.find((d) => d.key === 'Hook dispatch session-start')?.timeout).toBe(15);
-    expect(cursor.find((d) => d.key === 'Hook dispatch post-tool-use wildcard')?.timeout).toBe(10);
-    for (const tool of ['codex', 'codex-internal', 'tcodex']) {
-      const codex = builtinHookDefs(tool);
-      expect(codex.find((d) => d.key === 'Hook dispatch session-start')?.timeout).toBe(15);
-      expect(codex.find((d) => d.key === 'Hook dispatch post-tool-use wildcard')?.timeout).toBe(10);
+  it('Claude, Cursor and the Codex family carry per-hook timeouts (#1070)', () => {
+    for (const tool of ['claude', 'cursor', 'codex', 'codex-internal', 'tcodex']) {
+      const defs = builtinHookDefs(tool);
+      expect(defs.find((d) => d.key === 'Hook dispatch session-start')?.timeout).toBe(15);
+      expect(defs.find((d) => d.key === 'Hook dispatch post-tool-use wildcard')?.timeout).toBe(10);
     }
   });
 
