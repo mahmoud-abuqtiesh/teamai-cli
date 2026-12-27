@@ -691,7 +691,7 @@ async function runHookDispatch(
       const payload = JSON.stringify(stdin);
 
       settling = loginDeferred
-        ? startLoginBackgroundPass({ event, tool, matcher }, payload, { cwd: inheritedCwd })
+        ? startLoginBackgroundPass({ event, tool, matcher }, payload, { entry: resolveCliEntry() ?? '', cwd: inheritedCwd })
         : spawnBackground(event, tool, matcher, payload, cwd);
     }
 

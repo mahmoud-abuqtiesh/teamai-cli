@@ -59,7 +59,7 @@ describe('hooks golden — built-in output is byte-identical to the captured bas
   }
 });
 
-// The member's own hook file takes the form the installed version allows (builtinHookForm); only Claude Code's and Codex's change.
+// The member's own hook file takes the form the installed version allows (builtinHookForm); only Claude Code's, Codex's and Cursor's change.
 // A Codex row's version is the one Codex build's on PATH, '' none.
 describe('hooks golden — the hook file in the member\'s own tool home', () => {
   let tmp: string;
@@ -86,9 +86,10 @@ describe('hooks golden — the hook file in the member\'s own tool home', () => 
     { tool: 'codex', version: '0.167.0', fixture: 'codex-unwaited' },
     { tool: 'codex', version: '0.147.0', fixture: 'codex-login-deferred' },
     { tool: 'codex', version: '', fixture: 'codex-login-deferred' },
+    { tool: 'cursor', version: '', fixture: 'cursor-login-deferred' },
     // The variants have no version floor, so they keep the login-deferred form at any version.
     ...['claude-internal', 'tclaude', 'codex-internal', 'tcodex'].map((tool) => ({ tool, version: '2.1.322', fixture: `${tool}-login-deferred` })),
-    ...cases.filter(([tool]) => !['claude', 'codex', 'claude-internal'].includes(tool)).map(([tool]) => ({ tool, version: '2.1.322', fixture: tool })),
+    ...cases.filter(([tool]) => !['claude', 'codex', 'cursor', 'claude-internal'].includes(tool)).map(([tool]) => ({ tool, version: '2.1.322', fixture: tool })),
   ] as Array<{ tool: ToolId; version: string; fixture: string }>)('$tool at $version matches the $fixture fixture', async ({ tool, version, fixture }) => {
     for (const move of 'moves' in TOOLS[tool].home ? TOOLS[tool].home.moves.by : []) if (move.kind === 'env') vi.stubEnv(move.name, '');
     vi.mocked(getAgentVersion).mockResolvedValue(version);

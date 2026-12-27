@@ -202,8 +202,8 @@ describe.skipIf(process.platform === 'win32')('hook fast path (#1788, real CLI)'
     expect(log).not.toContain('fast path');
   });
 
-  // A command that defers its login shell starts teamai through ~/.teamai/bin; the login shell runs around the
-  // background pass only. The tool's PATH here has no teamai, as a tool started from the desktop has none.
+  // A command that defers its login shell starts teamai through ~/.teamai/bin; only the background pass
+  // reads the environment a login shell leaves. The tool's PATH here has no teamai, as a tool started from the desktop has none.
   describe('a command that defers its login shell', () => {
     let nodeLog: string;
     let trace: string;
@@ -221,7 +221,7 @@ describe.skipIf(process.platform === 'win32')('hook fast path (#1788, real CLI)'
       fs.mkdirSync(path.join(home, '.teamai', 'bin'));
       fs.writeFileSync(path.join(home, '.teamai', 'bin', 'teamai'), exec, { mode: 0o755 });
       fs.writeFileSync(profile, `export PATH="${bin}:$PATH"\nexport PROBE_LOGIN_VAR=from-login-shell\n`);
-      fs.writeFileSync(preload, `if (process.argv.includes('hook-dispatch')) require('node:fs').appendFileSync(${JSON.stringify(nodeLog)}, (process.argv.includes('--bg-only') ? 'bg ' : 'fg ') + (process.env.PROBE_LOGIN_VAR ?? 'unset') + '\\n');\n`);
+      fs.writeFileSync(preload, `if (process.argv.includes('hook-dispatch')) process.on('exit', () => require('node:fs').appendFileSync(${JSON.stringify(nodeLog)}, (process.argv.includes('--bg-only') ? 'bg ' : 'fg ') + (process.env.PROBE_LOGIN_VAR ?? 'unset') + '\\n'));\n`);
       const { BASH_ENV: _bashEnv, ...toolEnv } = env;
       env = { ...toolEnv, PATH: '/usr/bin:/bin', NODE_OPTIONS: `--require ${preload}`, GIT_TRACE2_EVENT: trace };
     });
@@ -239,7 +239,7 @@ describe.skipIf(process.platform === 'win32')('hook fast path (#1788, real CLI)'
     const record = () => JSON.parse(fs.readFileSync(path.join(home, '.teamai', 'sessions', 'p-9.http-enrolment.json'), 'utf8'));
     const prompt = () => ({ session_id: 'p-9', transcript_path: path.join(sandbox, 't.jsonl'), cwd: project, hook_event_name: 'UserPromptSubmit', prompt: 'add a test for the parser' });
     const fastPaths = () => (debugLog().match(/prompt-submit\/claude fast path/g) ?? []).length;
-    // Each hook Node started since the last call: `fg` or `bg`, and whether it saw the login environment.
+    // Each hook Node that ended since the last call: `fg` or `bg`, and whether it had the login environment.
     const nodes = async (count: number) => {
       const read = () => (fs.existsSync(nodeLog) ? fs.readFileSync(nodeLog, 'utf8').trim().split('\n') : []);
       const deadline = Date.now() + 20_000;
@@ -250,7 +250,7 @@ describe.skipIf(process.platform === 'win32')('hook fast path (#1788, real CLI)'
       return seen;
     };
 
-    it('takes the fast path through the wrapper, and its background pass runs in the login shell', async () => {
+    it('takes the fast path through the wrapper, and its background pass runs in the login environment', async () => {
       const { result } = deferred('post-tool-use', readPayload());
 
       expect(result.status, result.stderr).toBe(0);
@@ -259,14 +259,14 @@ describe.skipIf(process.platform === 'win32')('hook fast path (#1788, real CLI)'
       expect(log).toContain('[hook-dispatch] post-tool-use/claude fast path');
       const events = fs.readFileSync(path.join(home, '.teamai', 'dashboard', 'events.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
       expect(events).toContainEqual(expect.objectContaining({ type: 'tool_use', sessionId: 's-1', toolName: 'Read' }));
-      expect(fs.readFileSync(nodeLog, 'utf8').trim().split('\n').sort()).toEqual(['bg from-login-shell', 'fg unset']);
+      expect(await nodes(2)).toEqual(['bg from-login-shell', 'fg unset']);
     });
 
     // `ssh-add -l` in a profile waits for minutes on a forwarded agent whose connection died. The payload is over what a pipe holds.
-    it.each(builtinHookDefs('claude', { unwaited: true, loginDeferred: true }).filter((def) => !def.async))('returns from Claude Code\'s $event entry for $matcher while the login shell hangs', ({ event, matcher, command }) => {
+    it.each(['claude', 'codex', 'cursor'].flatMap((tool) => builtinHookDefs(tool, { unwaited: tool !== 'cursor', loginDeferred: true }).map((def) => ({ tool, ...def }))))('returns from the $event entry of $tool for $matcher while the login shell hangs', ({ event, matcher, command }) => {
       fs.appendFileSync(profile, 'while [ -e "$HOME/.profile" ]; do sleep 0.1; done; exit\n');
 
-      const result = runCommand(command, { ...prompt(), hook_event_name: event, ...(event === 'PostToolUse' ? { tool_name: matcher } : {}), last_assistant_message: 'x'.repeat(300 * 1024) });
+      const result = runCommand(command, { ...prompt(), hook_event_name: event, ...(/^postToolUse$/i.test(event) ? { tool_name: matcher } : {}), last_assistant_message: 'x'.repeat(300 * 1024) });
 
       expect(result.signal).toBeNull();
       expect(result.status, result.stderr).toBe(0);

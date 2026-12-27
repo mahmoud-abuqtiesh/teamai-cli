@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "if [ -x \"$HOME/.teamai/bin/teamai\" ]; then TEAMAI_HOOK_LOGIN=deferred \"$HOME/.teamai/bin/teamai\" hook-dispatch session-start --tool cursor 2>/dev/null; else bash -lc \"teamai hook-dispatch session-start --tool cursor 2>/dev/null\"; fi || true",
+        "timeout": 15
+      }
+    ],
+    "stop": [
+      {
+        "command": "if [ -x \"$HOME/.teamai/bin/teamai\" ]; then TEAMAI_HOOK_LOGIN=deferred \"$HOME/.teamai/bin/teamai\" hook-dispatch stop --tool cursor 2>/dev/null; else bash -lc \"teamai hook-dispatch stop --tool cursor 2>/dev/null\"; fi || true",
+        "timeout": 15
+      }
+    ],
+    "postToolUse": [
+      {
+        "command": "if [ -x \"$HOME/.teamai/bin/teamai\" ]; then TEAMAI_HOOK_LOGIN=deferred \"$HOME/.teamai/bin/teamai\" hook-dispatch post-tool-use --tool cursor 2>/dev/null; else bash -lc \"teamai hook-dispatch post-tool-use --tool cursor 2>/dev/null\"; fi || true",
+        "timeout": 10
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "if [ -x \"$HOME/.teamai/bin/teamai\" ]; then TEAMAI_HOOK_LOGIN=deferred \"$HOME/.teamai/bin/teamai\" hook-dispatch prompt-submit --tool cursor 2>/dev/null; else bash -lc \"teamai hook-dispatch prompt-submit --tool cursor 2>/dev/null\"; fi || true",
+        "timeout": 10
+      }
+    ]
+  }
+}

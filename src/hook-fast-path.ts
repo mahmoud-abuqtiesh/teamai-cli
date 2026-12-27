@@ -18,7 +18,8 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { writeToFile } from '@teamai/shared/debug-log';
 import { handOffHookStdin, readStdin } from './utils/hook-stdin.js';
 import { getUserHome } from '@teamai/shared/home';
@@ -44,18 +45,27 @@ export const HTTP_ENDPOINT_ENVS = ['TEAMAI_HTTP_ENDPOINT', 'TEAMAI_ENDPOINT', 'T
 
 /**
  * Set to `deferred` by a hook command that starts teamai through `~/.teamai/bin` instead of a login shell
- * (builtin-hooks.ts `ensureTeamaiWrapper`). The login shell then runs around the background pass, where nothing waits
- * for it, and, unless the tool defers it for every event, around the full dispatch when the fast path cannot take
- * the hook.
+ * (builtin-hooks.ts `ensureTeamaiWrapper`). The background pass, which nothing waits for, is started with
+ * `background` and reads the login environment itself (`enterLoginEnvironment`). Unless the tool defers the login
+ * shell for every event, one also runs around the full dispatch when the fast path cannot take the hook.
  */
 export const LOGIN_DEFERRED_ENV = 'TEAMAI_HOOK_LOGIN';
 
 /** `teamai <args>` as a login bash finds it: the command teamai installed before the login shell was deferred. */
 const LOGIN_SHELL_ARGS = ['-lc', 'exec teamai "$@"', 'teamai'] as const;
 
+/** A login shell still running after this hangs: `ssh-add` in a profile never returns on a dead forwarded agent. */
+const LOGIN_SHELL_TIMEOUT_MS = 10_000;
+
+/** How many background passes of this machine may wait for a login shell at once. */
+const LOGIN_SHELL_PLACES = 4;
+
+/** How long a login shell that hung keeps its place, so the next passes do not all wait for the same dead agent. */
+const HUNG_LOGIN_SHELL_MS = 60_000;
+
 /**
  * A payload over this goes to the background pass as a file. A pipe holds the writer once its buffer is full
- * (16 KB to 64 KB) until the reader starts, and the reader now starts after a login shell.
+ * (16 KB to 64 KB) until the reader reads, which the background pass does after a login shell.
  */
 const PIPED_PAYLOAD_MAX_BYTES = 16 * 1024;
 
@@ -70,7 +80,8 @@ const FULL_DISPATCH_TOOLS = new Set(['copilot', 'agy', 'git']);
  * Tools whose foreground dispatch runs without the login shell their hooks defer: those whose
  * `hooks.loginDeferredEvents` is `all` in TOOLS, which hook-fast-path-posix.test.ts checks this copy against.
  */
-const LOGIN_FREE_FOREGROUND_TOOLS = new Set(['claude']);
+// oxlint-disable-next-line teamai/tool-facts -- the fast path loads only node: modules (teamai/uncached-entry), so it cannot read the descriptor; the test above checks this copy
+const LOGIN_FREE_FOREGROUND_TOOLS = new Set(['claude', 'codex', 'cursor']);
 
 /** The payload fields a session id may come in; without one, the full dispatch derives one the child must share. */
 const SESSION_ID_FIELDS = ['session_id', 'sessionId', 'conversation_id'] as const;
@@ -265,15 +276,23 @@ export async function runHookFastPath(
  * The hook `teamai <argv>` whose command deferred the login shell, as the status it exits with; `full` when the
  * full dispatch takes it in this process; or null when the command did not (then `runHookFastPath` decides). The
  * same verdicts as the fast path, with the login shell moved behind them: a hook the fast path takes starts its
- * background pass through the login shell and returns, and any other hook runs through the login shell here, as the
- * command installed before did, or, for a tool in LOGIN_FREE_FOREGROUND_TOOLS, is `full`. Every process it starts
- * gets the environment the tool gave the hook.
+ * background pass, which reads the login environment, and returns, and any other hook runs through the login shell
+ * here, as the command installed before did, or, for a tool in LOGIN_FREE_FOREGROUND_TOOLS, is `full`. Every process it
+ * starts gets the environment the tool gave the hook. That background pass itself is `full`, in the login environment.
  */
 export async function runLoginDeferredHook(
   argv: readonly string[],
-  options: { env: NodeJS.ProcessEnv; platform: NodeJS.Platform; stdin: () => Readable },
+  options: { env: NodeJS.ProcessEnv; platform: NodeJS.Platform; stdin: () => Readable; entry: string },
 ): Promise<number | 'full' | null> {
-  if (options.env[LOGIN_DEFERRED_ENV] !== 'deferred' || argv[0] !== 'hook-dispatch') return null;
+  if (argv[0] !== 'hook-dispatch') return null;
+
+  if (options.env[LOGIN_DEFERRED_ENV] === 'background') {
+    await enterLoginEnvironment(options.env, { tryForMs: FAST_EVENTS.some((event) => event === argv[1]) ? 0 : LOGIN_SHELL_TIMEOUT_MS });
+
+    return 'full';
+  }
+
+  if (options.env[LOGIN_DEFERRED_ENV] !== 'deferred') return null;
   const env = hostEnvironment(options.env);
   const verdict = argvVerdict(argv, env, options.platform);
 
@@ -297,29 +316,123 @@ export async function runLoginDeferredHook(
     return 'full';
   }
 
-  await startLoginBackgroundPass({ event, tool, matcher }, child.payload, { env });
+  await startLoginBackgroundPass({ event, tool, matcher }, child.payload, { env, entry: options.entry });
   writeToFile('DEBUG', `[hook-dispatch] ${event}/${tool} fast path`);
 
   return 0;
 }
 
-/** Start the background pass of a hook that deferred its login shell: teamai as a login bash started in `cwd` finds it. */
+/** Start the background pass of a hook that deferred its login shell: `entry` in `cwd`, which reads the login environment first. */
 export async function startLoginBackgroundPass(
   { event, tool, matcher }: { event: string; tool: string; matcher: string },
   payload: string,
-  options: { env?: NodeJS.ProcessEnv; cwd?: string },
+  { entry, env = process.env, cwd }: { entry: string; env?: NodeJS.ProcessEnv; cwd?: string },
 ): Promise<void> {
   const payloadFile = Buffer.byteLength(payload) > PIPED_PAYLOAD_MAX_BYTES ? writePayloadFile(payload) : null;
 
   const started = await spawnBackgroundChild(
-    'bash',
-    [...LOGIN_SHELL_ARGS, 'hook-dispatch', event, '--tool', tool, '--bg-only', ...(matcher === '*' ? [] : ['--matcher', matcher]), ...(payloadFile === null ? [] : ['--stdin-file', payloadFile])],
+    process.execPath,
+    [entry, 'hook-dispatch', event, '--tool', tool, '--bg-only', ...(matcher === '*' ? [] : ['--matcher', matcher]), ...(payloadFile === null ? [] : ['--stdin-file', payloadFile])],
     payloadFile === null ? payload : '',
-    options,
+    { env: { ...env, [LOGIN_DEFERRED_ENV]: 'background' }, cwd },
   );
 
   // The background pass removes the file it reads; one that never started cannot.
   if (!started && payloadFile !== null) fs.rmSync(payloadFile, { force: true });
+}
+
+/**
+ * Make `env`, this background pass's own, what a login bash leaves. Without a place to wait in, or when that shell
+ * hangs, the pass runs in the environment the tool gave the hook and stays `deferred`, so it records nothing about the
+ * login environment. It then drops the ssh agent, which is what a login shell hangs on: git would wait for it for ever.
+ * A pass that may pull tries for a place for `tryForMs`; one per tool call must not, or a dead agent piles them up.
+ */
+async function enterLoginEnvironment(env: NodeJS.ProcessEnv, { tryForMs }: { tryForMs: number }): Promise<void> {
+  delete env[LOGIN_DEFERRED_ENV];
+  const until = Date.now() + tryForMs;
+  let place = takeLoginShellPlace();
+
+  while (place === null && Date.now() < until) {
+    await sleep(100);
+    place = takeLoginShellPlace();
+  }
+
+  const login = place === null ? null : await readLoginEnvironment(env);
+
+  if (login === null) {
+    env[LOGIN_DEFERRED_ENV] = 'deferred';
+    delete env.SSH_AUTH_SOCK;
+
+    return;
+  }
+
+  // A login shell that hung keeps its place until HUNG_LOGIN_SHELL_MS have passed.
+  if (place !== null) fs.rmSync(place, { force: true });
+
+  for (const name of Object.keys(env)) if (!login.has(name)) delete env[name];
+  Object.assign(env, Object.fromEntries(login));
+}
+
+/** A file that stands for one login shell being waited for, or null while LOGIN_SHELL_PLACES of them are taken. */
+function takeLoginShellPlace(): string | null {
+  const dir = path.join(getUserHome(), '.teamai', 'login-shells');
+
+  for (let place = 0; place < LOGIN_SHELL_PLACES; place++) {
+    const file = path.join(dir, String(place));
+
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const taken = fs.statSync(file, { throwIfNoEntry: false });
+
+      if (taken && Date.now() - taken.mtimeMs > HUNG_LOGIN_SHELL_MS) fs.rmSync(file, { force: true });
+      fs.writeFileSync(file, '', { flag: 'wx' });
+
+      return file;
+    } catch {
+      // Taken: try the next one.
+    }
+  }
+
+  return null;
+}
+
+/** The environment a login bash started in `env` leaves, or null when it fails or outlasts LOGIN_SHELL_TIMEOUT_MS, which ends it and what it waits for. */
+function readLoginEnvironment(env: NodeJS.ProcessEnv): Promise<Map<string, unknown> | null> {
+  return new Promise((resolve) => {
+    // On a pipe of its own, since a profile may print. It ends with a NUL, since a process a profile leaves running holds the pipe open.
+    const child = spawn('bash', ['-lc', 'exec "$0" -e "$1" >&3', process.execPath, 'process.stdout.write(JSON.stringify(process.env) + "\\0")'], {
+      detached: true, env, stdio: ['ignore', 'ignore', 'ignore', 'pipe'],
+    });
+
+    const pipe = child.stdio[3] instanceof Readable ? child.stdio[3] : null;
+    let text = '';
+
+    const settle = (login: Map<string, unknown> | null): void => {
+      clearTimeout(timer);
+      pipe?.destroy();
+      child.unref();
+      resolve(login);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        // oxlint-disable-next-line teamai/signal-owner -- the fast path cannot load process-group.ts (teamai/uncached-entry); the pid is a group this process just started
+        if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+      } catch {
+        // It ended just now.
+      }
+
+      settle(null);
+    }, LOGIN_SHELL_TIMEOUT_MS);
+
+    child.on('error', () => settle(null));
+    pipe?.setEncoding('utf8').on('data', (chunk: string) => {
+      text += chunk;
+
+      if (text.endsWith('\0')) settle(jsonObjectFields(text.slice(0, -1)));
+    });
+    pipe?.on('close', () => settle(null));
+  });
 }
 
 /** What a pass inside the login environment last saw of this session's HTTP enrolment (recordLoginEnrolment). */

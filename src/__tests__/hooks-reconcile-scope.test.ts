@@ -1249,7 +1249,7 @@ describe('reconcileTeamHooksForConfig — the form of Claude Code\'s PostToolUse
   const LOGIN_DEFERRED_COMMAND = 'if [ -x "$HOME/.teamai/bin/teamai" ]; then TEAMAI_HOOK_LOGIN=deferred "$HOME/.teamai/bin/teamai" hook-dispatch post-tool-use --tool claude 2>/dev/null; '
     + 'else bash -lc "teamai hook-dispatch post-tool-use --tool claude 2>/dev/null"; fi || true';
   const UNWAITED = [
-    { matcher: '^(?!TodoWrite$).*$', command: COMMAND, async: true },
+    { matcher: '^(?!TodoWrite$).*$', command: LOGIN_DEFERRED_COMMAND, async: true },
     { matcher: 'TodoWrite', command: LOGIN_DEFERRED_COMMAND },
   ];
   const WAITED = [{ matcher: '*', command: COMMAND }];
@@ -1465,7 +1465,7 @@ describe('reconcileTeamHooksForConfig — the form of Codex\'s hook entries', ()
   // Codex on Windows runs `commandWindows`, which stays today's in either form.
   const LOGIN_DEFERRED = [{ hooks: [{ ...WAITED[0].hooks[0], command: deferred('post-tool-use') }] }];
   // One entry and no matcher: Codex compiles matchers with the Rust regex crate, which has no look-ahead.
-  const UNWAITED = [{ hooks: [{ ...WAITED[0].hooks[0], async: true }] }];
+  const UNWAITED = [{ hooks: [{ ...LOGIN_DEFERRED[0].hooks[0], async: true }] }];
   const PROMPT_WAITED = [{ hooks: [{
     type: 'command',
     command: 'bash -lc "teamai hook-dispatch prompt-submit --tool codex 2>/dev/null" || true',
@@ -1479,10 +1479,8 @@ describe('reconcileTeamHooksForConfig — the form of Codex\'s hook entries', ()
   const promptSubmit = async () => (await fse.readJson(file())).hooks.UserPromptSubmit;
   /** The member's file as a release before the hook forms wrote it. */
   const writeTodaysEntries = async (): Promise<void> => {
-    const json = await fse.readJson(file());
-    json.hooks.PostToolUse = WAITED;
-    json.hooks.UserPromptSubmit = PROMPT_WAITED;
-    await fse.writeJson(file(), json);
+    const { hooks } = await fse.readJson(path.join(__dirname, 'fixtures', 'hooks', 'codex.json'));
+    await fse.writeJson(file(), { ...await fse.readJson(file()), hooks });
   };
 
   const codexDirs: string[] = [];
@@ -1632,8 +1630,8 @@ describe('reconcileTeamHooksForConfig — the form of Codex\'s hook entries', ()
 });
 
 describe('reconcileTeamHooksForConfig — the form of the internal variants\' hook entries', () => {
-  // Each behaves as its original, with no version floor: login-deferred on POSIX, never unwaited. Claude Code alone
-  // defers every event (`loginDeferredEvents`), so its variants share the fixture of one of them.
+  // Each behaves as its original, with no version floor: login-deferred on POSIX, never unwaited. The originals
+  // alone defer every event (`loginDeferredEvents`), so each variant has a fixture of its own.
   const VARIANTS = [
     { tool: 'claude-internal', original: 'claude-internal', settings: '.claude-internal/settings.json' },
     { tool: 'tclaude', original: 'claude-internal', settings: '.tclaude/settings.json' },
@@ -1641,9 +1639,9 @@ describe('reconcileTeamHooksForConfig — the form of the internal variants\' ho
     { tool: 'tcodex', original: 'codex', settings: '.tcodex/hooks.json' },
   ] as const;
   type Variant = typeof VARIANTS[number];
-  /** The original's reviewed fixture, as the variant: the entries a release before the hook forms wrote, or the deferred ones. */
+  /** The entries a release before the hook forms wrote, the original's as the variant, or the variant's own deferred ones. */
   const fixtureAs = async ({ tool, original }: Variant, form: 'today' | 'login-deferred') => JSON.parse(
-    (await fse.readFile(path.join(__dirname, 'fixtures', 'hooks', `${original}${form === 'today' ? '' : '-login-deferred'}.json`), 'utf8'))
+    (await fse.readFile(path.join(__dirname, 'fixtures', 'hooks', form === 'today' ? `${original}.json` : `${tool}-login-deferred.json`), 'utf8'))
       .replaceAll(`--tool ${original} `, `--tool ${tool} `),
   ).hooks;
   const configFor = ({ tool, settings }: Variant) => ({ toolPaths: { [tool]: { settings } } }) as unknown as TeamaiConfig;

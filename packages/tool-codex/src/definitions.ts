@@ -43,8 +43,9 @@ export const tools = {
       unwaitedVersionOf: 'codex-builds',
       // The account's zsh, bash or sh with `-c`, never `-lc`, and one of those three for any other account shell:
       // source at 0.134.0 to 0.167.0 (shell_detect.rs, derive_exec_args). Run on 0.167.0, macOS: `/bin/zsh -c`, no
-      // login flag, parent the codex binary. teamai's own entry in this form not run.
+      // login flag, parent the codex binary. teamai's own entries in this form: run on 0.169.0, Linux.
       loginDeferrable: true,
+      loginDeferredEvents: 'all',
     },
     sessions: ['codex'],
     launch: 'codex',

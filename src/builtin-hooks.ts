@@ -632,28 +632,31 @@ function renderBuiltinDefs(tool: string, specs: BuiltinHookSpec[], form: Builtin
 
     const description = `${TEAMAI_HOOK_DESCRIPTION_PREFIX} ${spec.key}`;
 
-    // The team rules reach the Codex family through its start hooks (#938);
-    // Codex would otherwise keep only the start and end of a large rule set.
-    if (isCodexTool(tool) && (spec.event === 'SessionStart' || spec.event === 'SubagentStart')) return [{ ...def, additionalContextLimit: 0, description }];
-
     const loginDeferred = form.loginDeferred && buildCommand === getDispatchCommand
       ? { ...def, command: getLoginDeferredDispatchCommand(spec.dispatchEvent, tool), description }
       : { ...def, description };
 
     if (spec.event === 'UserPromptSubmit') return [loginDeferred];
 
-    if (spec.key !== POST_TOOL_USE_WILDCARD_KEY) return [channelsOf(tool).hooks.loginDeferredEvents === 'all' ? loginDeferred : { ...def, description }];
+    if (spec.key !== POST_TOOL_USE_WILDCARD_KEY) {
+      const waited = channelsOf(tool).hooks.loginDeferredEvents === 'all' ? loginDeferred : { ...def, description };
+      // The team rules reach the Codex family through its start hooks (#938);
+      // Codex would otherwise keep only the start and end of a large rule set.
+      const carriesRules = isCodexTool(tool) && (spec.event === 'SessionStart' || spec.event === 'SubagentStart');
 
-    // An unwaited entry is not waited for at all, so it keeps today's command. Its timeout ends nothing: Claude Code
-    // 2.1.358 leaves an async hook running until the session ends, and with it a login shell that hangs.
+      return [carriesRules ? { ...waited, additionalContextLimit: 0 } : waited];
+    }
+
+    // An unwaited entry defers the login shell too: its timeout ends nothing (Claude Code 2.1.358 leaves an async hook
+    // running until the session ends), so login shells that hang would pile up, one for each tool call.
     if (!form.unwaited) return [loginDeferred];
 
-    if (hookFormatOf(tool) !== 'claude') return [{ ...def, async: true, description }];
+    if (hookFormatOf(tool) !== 'claude') return [{ ...loginDeferred, async: true }];
 
     // An async hook's output reaches the model only at the next turn, and the TodoWrite hint belongs to this one.
     // Both entries keep the wildcard's key, so a team that disables or times it still covers every tool call.
     return [
-      { ...def, matcher: UNWAITED_POST_TOOL_USE_MATCHER, async: true, description },
+      { ...loginDeferred, matcher: UNWAITED_POST_TOOL_USE_MATCHER, async: true },
       { ...loginDeferred, matcher: 'TodoWrite', description: `${description} for TodoWrite` },
     ];
   });

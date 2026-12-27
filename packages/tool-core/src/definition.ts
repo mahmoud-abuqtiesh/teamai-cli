@@ -347,8 +347,8 @@ export type HooksChannels = {
    * shell, so a built-in hook in the member's own hook file may start teamai without one and leave the login
    * environment to the background pass (`builtinHookForm`). Set on a run of the executor for a tool of its own, or,
    * for a variant, the original it is assumed to behave as, which shows the shell and its flags; source that picks
-   * the shell may extend it to the platforms and versions the run did not cover. The comment beside it says which.
-   * Absent: no run shows it.
+   * the shell may extend it to the platforms and versions the run did not cover, or stand in for a run of a tool that
+   * needs a sign-in. The comment beside it says which. Absent: neither shows it.
    */
   readonly loginDeferrable?: true;
   /**
