@@ -46,7 +46,7 @@ import { placesOf, placesRecordOf, placesUnmoved, recordPlaces, type PlacesRecor
 import { flatStemsOfRemoved, ruleFileExtensionForTool, ruleFormatForTool, ruleStemsForTool } from './resources/rule-format.js';
 import { AGENT_FILE_EXTENSIONS } from './resources/agent-format.js';
 import {
-  blockingEntries, deliveredSkillFiles, describeMembersDirLeft, removeDelivered, holdsNonRegular, judgeCopy, judgeRemoval, keepsTrackedCopy, notTeamaisReason, openLedger, recordedUnder, reportKept,
+  blockingEntries, deliveredSkillFiles, describeMembersDirLeft, removeDelivered, holdsNonRegular, judgeCopy, judgeRemoval, keepsTrackedCopy, missingDelivered, notTeamaisReason, openLedger, recordedUnder, reportKept,
   type DeliveredHashes, type DeliveryLedger,
 } from './resources/delivered-copies.js';
 import { BUILTIN_SKILL_NAMES } from './cli-skill-names.js';
@@ -2406,7 +2406,12 @@ async function pullForScope(
 
         if (codexSplit) log.debug(`[${scopeLabel}] Codex has team skills in two directories, syncing`);
 
-        if (targetSetMatches && recordedPlaces !== undefined && !codexSplit
+        // Checking out an older branch that tracks a delivered file, and leaving it again, removes the file.
+        const missing = await missingDelivered(checkout?.delivered ?? {});
+
+        if (missing.length > 0) log.debug(`[${scopeLabel}] ${missing.join(', ')} gone since the last pull, syncing`);
+
+        if (targetSetMatches && recordedPlaces !== undefined && !codexSplit && missing.length === 0
           && await placesUnmoved({ places: recordedPlaces, sessionToolHomes: checkout?.sessionToolHomes }, currentPlaces)) {
           if (await checkoutRemoved()) return;
           log.success(`[${scopeLabel}] Already synced at ${currentRev}, skipping`);
@@ -3230,6 +3235,9 @@ async function pullForScope(
     }
 
     const complete = !docsSyncFailed && !submodulesFailed && !agentModelsHeld && !membersFilesKept;
+
+    // What this pull did not write again, as for a tool whose folder is gone, is not looked for by the next one.
+    for (const file of await missingDelivered(ledger.hashes)) delete ledger.hashes[file];
 
     if (recordKey && deliveredRev && (!complete || revisionField === 'lastInheritedPullRev')) {
       // An inherited pull moves HOME's skills, rules and agents, not the rest,

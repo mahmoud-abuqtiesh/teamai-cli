@@ -5,7 +5,7 @@ import { readRegularFile } from '@teamai/shared/regular-file';
 import { gitTracks, gitUntracked } from '../git-exclude.js';
 import type { DeliveryRecorder } from '../git-exclude-delivered.js';
 import type { AgentModelRecords, CopyOrigin, DeliveryTarget, ResourceItem } from '../types.js';
-import { fileHash, isDraft, listFilesRecursive, remove } from '../utils/fs.js';
+import { fileHash, isDraft, listFilesRecursive, pathExists, remove } from '../utils/fs.js';
 import { log } from '@teamai/shared/log';
 import { resolveReal } from '../utils/path-safety.js';
 import { historicalVersions, matchesHistory, readBlob, readRenderedBlob } from '../utils/team-history.js';
@@ -50,12 +50,12 @@ const SKILL_MD = 'SKILL.md';
 /**
  * Keep a copy only on proof that the member changed it: a recorded file whose
  * bytes are neither what teamai wrote nor what it would write now. A skill is
- * one copy, kept whole, as push reads it. A copy with no file left is written,
- * so deleting it is how the member takes the team version back.
+ * one copy, kept whole, as push reads it. A file that is gone is no edit: git
+ * removes one an older branch tracks when that branch is left. It is written,
+ * so deleting a copy is how the member takes the team version back.
  */
 export function classifyCopy(files: readonly DeliveredFile[]): CopyVerdict {
-  if (files.every((file) => file.disk === null)) return { kind: 'write' };
-  const edited = files.some((file) => file.recorded !== undefined && file.disk !== file.recorded && file.disk !== file.next);
+  const edited = files.some((file) => file.recorded !== undefined && file.disk !== null && file.disk !== file.recorded && file.disk !== file.next);
 
   if (!edited) return { kind: 'write' };
 
@@ -813,6 +813,26 @@ export function adoptRecord(ledger: DeliveryLedger, file: string, hash: string):
   ledger.hashes[file] = hash;
 
   return true;
+}
+
+/**
+ * The recorded files that are gone and that pull would write again: every one but those of a skill whose other files the
+ * member edited, which pull keeps whole (`classifyCopy`).
+ */
+export async function missingDelivered(hashes: DeliveredHashes): Promise<string[]> {
+  const missing: string[] = [];
+
+  for (const file of Object.keys(hashes)) {
+    if (await pathExists(file) || await isLink(file)) continue;
+    let skill = path.dirname(file);
+
+    while (hashes[path.join(skill, SKILL_MD)] === undefined && path.dirname(skill) !== skill) skill = path.dirname(skill);
+    const copy = await Promise.all(recordedUnder(hashes, skill).map(async (one) => ({ disk: await fileHash(one), recorded: hashes[one], next: null })));
+
+    if (classifyCopy(copy).kind === 'write') missing.push(file);
+  }
+
+  return missing;
 }
 
 export function forgetDelivered(hashes: DeliveredHashes, dest: string): void {

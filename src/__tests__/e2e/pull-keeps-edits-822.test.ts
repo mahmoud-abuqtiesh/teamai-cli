@@ -196,6 +196,32 @@ describe('pull keeps a delivered copy the member changed (#822 item 5)', () => {
     expect(restored).toContain(`Kept ${claudeAgent()}`);
   });
 
+  // git deletes a file an older branch of the project tracks when that branch is left again, and the team repo has not moved.
+  it('restores each delivered file that is gone on a plain pull, but not in a skill the member edited, and is then synced', async () => {
+    await pull();
+    const deleted = [claudeScript(), claudeRule(), cursorRule(), claudeAgent()];
+    const delivered = deleted.map(read);
+
+    for (const file of deleted) fs.rmSync(file);
+    await pull('--silent');
+    expect(deleted.map(read)).toEqual(delivered);
+    expect(await pull()).toContain('Already synced');
+
+    fs.writeFileSync(path.join(claudeSkill(), 'SKILL.md'), `${SKILL_MD}\nMine.\n`);
+    fs.rmSync(claudeScript());
+    expect(await pull()).toContain('Already synced');
+    expect(fs.existsSync(claudeScript())).toBe(false);
+  });
+
+  // What a pull no longer writes, here for a tool whose folder is gone, must not make every later pull a full one.
+  it('is synced again after one pull when a tool\'s folder is gone', async () => {
+    await pull();
+    fs.rmSync(path.join(projectRoot, '.cursor'), { recursive: true });
+    await pull();
+
+    expect(await pull()).toContain('Already synced');
+  });
+
   it('keeps an edited copy the team changed since and warns, while the other tools\' copies update', async () => {
     await pull();
     editClaudeCopies();

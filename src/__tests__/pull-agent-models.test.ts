@@ -767,7 +767,9 @@ describe('pull: recorded agent models on an unchanged team revision', () => {
       await fse.remove(claudeFile());
       await fse.remove(codexFile());
       const state = await loadStateForScope(localConfig);
-      delete Object.values(state.lastPullByWorkspace ?? {})[0]!.agentModels;
+      const record = Object.values(state.lastPullByWorkspace ?? {})[0]!;
+      delete record.agentModels;
+      delete record.delivered;
       await saveStateForScope(state, localConfig);
 
       await pull({ silent: true });
@@ -786,9 +788,9 @@ describe('pull: recorded agent models on an unchanged team revision', () => {
 
       await pull({ silent: true });
 
-      expect(alreadySynced()).toBe(true);
+      // Any recorded file that is gone makes the pull a full one.
+      expect(alreadySynced()).toBe(false);
       expect(await codexModel()).toMatchObject({ model: 'gpt-6-sol' });
-      expect(logged('success', /Delivered 1 agent\(s\) missing from a tool: implementer/)).toBe(true);
     });
   });
 
