@@ -351,7 +351,8 @@ export function recordLoginEnrolment(raw: string, env: NodeJS.ProcessEnv): void 
     fs.writeFileSync(partial, text);
     fs.renameSync(partial, file);
   } catch {
-    // A prompt with no record goes through the login shell, which is today's behaviour.
+    // With no record a prompt goes through the login shell, or, of a tool in LOGIN_FREE_FOREGROUND_TOOLS, takes the
+    // fast path.
   }
 }
 

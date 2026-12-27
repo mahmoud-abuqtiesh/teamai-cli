@@ -644,7 +644,8 @@ function renderBuiltinDefs(tool: string, specs: BuiltinHookSpec[], form: Builtin
 
     if (spec.key !== POST_TOOL_USE_WILDCARD_KEY) return [channelsOf(tool).hooks.loginDeferredEvents === 'all' ? loginDeferred : { ...def, description }];
 
-    // An unwaited entry is not waited for at all, so it keeps today's command.
+    // An unwaited entry is not waited for at all, so it keeps today's command. Its timeout ends nothing: Claude Code
+    // 2.1.358 leaves an async hook running until the session ends, and with it a login shell that hangs.
     if (!form.unwaited) return [loginDeferred];
 
     if (hookFormatOf(tool) !== 'claude') return [{ ...def, async: true, description }];
