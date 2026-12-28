@@ -19,7 +19,7 @@ vi.mock('@teamai/shared/log', () => ({
 
 const REMOTE = 'https://private-code.example.test/team/project.git';
 const BRANCH = 'teamai/push/member/review';
-const UNSUPPORTED_PR = 'Failed to create PR: Automatic pull/merge request creation is not supported for generic Git hosts.';
+const UNSUPPORTED_PR = 'Failed to create Pull Request: Automatic pull/merge request creation is not supported for generic Git hosts.';
 const localConfig = { repo: { remote: REMOTE, localPath: '/tmp/unused-teamai-guidance-repo' } };
 
 describe('GitLab guidance after generic Git PR creation fails', () => {

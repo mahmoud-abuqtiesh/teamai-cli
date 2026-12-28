@@ -76,7 +76,7 @@ describe('push with a stalled GitLab reviewer lookup', () => {
         });
       });
       expect(result.code, result.output).toBe(1);
-      expect(result.output).toContain('Failed to create PR:');
+      expect(result.output).toContain('Failed to create Pull Request:');
       expect(result.output).toContain('You can create a PR manually.');
       expect(seen).toEqual(['GET /api/v4/users?username=alice']);
       const branches = git(['--git-dir', remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/teamai/'], sandbox);
