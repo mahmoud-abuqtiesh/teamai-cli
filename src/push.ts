@@ -3103,11 +3103,24 @@ async function pushCore(
   if (options.all || options.silent) {
     selectedItems = [...allItems];
   } else {
-    const selectionPrompt = allItems.length === 1
-      ? 'Push this resource? [1/all/none] (default: all): '
-      : `Select items to push [1-${allItems.length}, or "all"] (default: all): `;
+    // The scan also finds the member's private skills, in every tool on the machine. So a resource the team has not
+    // seen goes out only when it is named, here or with --skill. Enter, or a run with no terminal, takes the rest.
+    const known = allItems.flatMap((item, i) => (requestedSkill || item.status === 'modified' || pendingIndices.has(i) ? [i] : []));
+    const newCount = allItems.length - known.length;
+    const onEnter = newCount === 0 ? 'all' : known.map((i) => i + 1).join(',') || 'none';
 
-    const indices = await askSelection(selectionPrompt, allItems.length, true);
+    const selectionPrompt = allItems.length === 1
+      ? `Push this resource? [1/all/none] (default: ${onEnter}): `
+      : `Select items to push [1-${allItems.length}, or "all"] (default: ${onEnter}): `;
+
+    const indices = await askSelection(selectionPrompt, allItems.length, true, known);
+
+    if (newCount > 0 && !isInteractive()) {
+      log.info(
+        `Left out ${newCount} new resource(s). Name one with \`--skill <path>\`, or with \`--file <file> --path <team path>\`, `
+        + 'or send every one with `--all`.',
+      );
+    }
 
     if (!indices || indices.length === 0) {
       log.info('Cancelled');

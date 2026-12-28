@@ -72,7 +72,7 @@ You have a skill, rule, agent, or MCP server that teammates should have.
    ```
    Or in a terminal:
    ```bash
-   teamai push                       # pick from what it finds under your AI tools
+   teamai push                       # pick from what it finds under your AI tools; Enter leaves out new ones
    teamai push --skill ~/.claude/skills/<name>
    ```
    `push` fills in missing `SKILL.md` frontmatter, pushes a branch, and opens a pull request on the team repo.

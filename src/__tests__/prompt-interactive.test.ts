@@ -65,6 +65,8 @@ describe('isInteractive', () => {
     await expect(askConfirmation('Overwrite? [y/N] ', true)).resolves.toBe(true);
     await expect(askSelection('Pick: ', 3, true)).resolves.toEqual([0, 1, 2]);
     await expect(askSelection('Pick: ', 3)).resolves.toBeNull();
+    await expect(askSelection('Pick: ', 3, true, [1])).resolves.toEqual([1]);
+    await expect(askSelection('Pick: ', 3, true, [])).resolves.toEqual([]);
   });
 
   it('rejects secret prompts under a pseudo-terminal in non-interactive mode', async () => {

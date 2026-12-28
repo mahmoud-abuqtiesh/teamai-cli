@@ -174,6 +174,33 @@ afterEach(() => fs.rmSync(sandbox, { recursive: true, force: true }));
 
 afterAll(() => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
 
+describe('a push with no terminal that names nothing', () => {
+  it('sends the edit of a team skill and leaves the member\'s own skill at home until --skill names it', () => {
+    const skills = path.join(project, '.claude', 'skills');
+    fs.appendFileSync(path.join(skills, 'a-skill', 'SKILL.md'), '\nEdited.\n');
+    writeFile(path.join(skills, 'private-skill', 'SKILL.md'), skillMd('private-skill'));
+
+    const pushed = run(['push']);
+
+    expect(pushedFiles(), pushed.output).toContain('skills/svc-a/a-skill/SKILL.md');
+    expect(pushedFiles().filter((file) => file.includes('private-skill'))).toEqual([]);
+    expect(pushed.output).toContain('Left out 1 new resource(s)');
+
+    const named = run(['push', '--skill', path.join(skills, 'private-skill'), '--role', 'svc-a']);
+
+    expect(pushedFiles(), named.output).toContain('skills/svc-a/private-skill/SKILL.md');
+  }, 120000);
+
+  it('sends nothing when every resource is new', () => {
+    writeFile(path.join(project, '.claude', 'skills', 'private-skill', 'SKILL.md'), skillMd('private-skill'));
+
+    const pushed = run(['push']);
+
+    expect(pushed.code, pushed.output).toBe(0);
+    expect(pushedFiles()).toEqual([]);
+  }, 120000);
+});
+
 describe('explicit shared-root pushes (#1314)', () => {
   it('publishes a new document scanned from the clone without colliding with itself', () => {
     const clone = path.join(project, '.teamai/team-repo');

@@ -235,7 +235,7 @@ export function parseSelection(input: string, maxItems: number): number[] | null
  * Ask user to select items from a numbered list (1-based display).
  *
  * Input formats:
- *   "" / "all"          → select everything (when defaultAll=true)
+ *   "" / "all"          → select everything (when defaultAll=true); "" selects `onEnter` when it is given
  *   "none" / "n" / "0"  → cancel
  *   "1,3,5"             → specific items
  *   "1-3"               → range
@@ -243,22 +243,26 @@ export function parseSelection(input: string, maxItems: number): number[] | null
  *
  * Returns 0-based indices of selected items, or null if cancelled/invalid.
  *
- * Non-TTY / non-interactive: returns all indices when defaultAll is true.
+ * Non-TTY / non-interactive: returns what "" selects.
  */
 export async function askSelection(
   prompt: string,
   itemCount: number,
   defaultAll = false,
+  onEnter?: readonly number[],
 ): Promise<number[] | null> {
   const allIndices = Array.from({ length: itemCount }, (__, i) => i);
+  const unanswered = onEnter ? [...onEnter] : defaultAll ? allIndices : null;
 
   if (!isInteractive()) {
-    return defaultAll ? allIndices : null;
+    return unanswered;
   }
 
   const answer = await askQuestion(prompt, defaultAll ? '' : undefined);
 
-  if (!answer || answer.toLowerCase() === 'all') {
+  if (!answer) return unanswered;
+
+  if (answer.toLowerCase() === 'all') {
     return defaultAll ? allIndices : null;
   }
 
