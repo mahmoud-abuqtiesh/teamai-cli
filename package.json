@@ -1,6 +1,6 @@
 {
   "name": "@mahmoud-abuqtiesh/teamai-cli",
-  "version": "0.30.0-phabricator.7",
+  "version": "0.30.0-phabricator.8",
   "description": "TeamAI — Make Every Team AI Native (skill sync + shared knowledge base, powered by Git)",
   "type": "module",
   "bin": {
