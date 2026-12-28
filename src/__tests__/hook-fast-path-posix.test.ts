@@ -227,6 +227,20 @@ describe('runLoginDeferredHook', () => {
       expect(Object.keys(await pass)).not.toContain(LOGIN_DEFERRED_ENV);
     });
 
+    it('takes the place of a shell that hung and was ended when the pass may pull, and leaves it to no tool call', async () => {
+      profile();
+      const dir = path.join(scratch, 'home', '.teamai', 'login-shells');
+      fs.mkdirSync(dir, { recursive: true });
+
+      for (const place of ['0', '1', '2', '3']) {
+        fs.writeFileSync(path.join(dir, place), '');
+        fs.utimesSync(path.join(dir, place), new Date(), new Date(Date.now() - 12_000));
+      }
+
+      expect((await enter(background()))[LOGIN_DEFERRED_ENV]).toBe('deferred');
+      expect(Object.keys(await enter(background(), [...SESSION_START, '--bg-only']))).not.toContain(LOGIN_DEFERRED_ENV);
+    });
+
     it('goes on in the environment of the tool when there is no bash', async () => {
       expect(await enter({ ...background(), PATH: path.join(scratch, 'empty') })).toMatchObject({ [LOGIN_DEFERRED_ENV]: 'deferred', TOOL_ONLY: '1' });
     });

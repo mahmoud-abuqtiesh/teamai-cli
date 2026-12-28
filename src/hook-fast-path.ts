@@ -60,7 +60,10 @@ const LOGIN_SHELL_TIMEOUT_MS = 10_000;
 /** How many background passes of this machine may wait for a login shell at once. */
 const LOGIN_SHELL_PLACES = 4;
 
-/** How long a login shell that hung keeps its place, so the next passes do not all wait for the same dead agent. */
+/**
+ * How long a login shell that hung keeps its place, so that tool calls do not all wait for the same dead agent. A pass
+ * that may pull takes the place once the shell has been ended, or the first sessions after the agent is back do not sync.
+ */
 const HUNG_LOGIN_SHELL_MS = 60_000;
 
 /**
@@ -350,11 +353,12 @@ export async function startLoginBackgroundPass(
 async function enterLoginEnvironment(env: NodeJS.ProcessEnv, { tryForMs }: { tryForMs: number }): Promise<void> {
   delete env[LOGIN_DEFERRED_ENV];
   const until = Date.now() + tryForMs;
-  let place = takeLoginShellPlace();
+  const hungForMs = tryForMs > 0 ? LOGIN_SHELL_TIMEOUT_MS : HUNG_LOGIN_SHELL_MS;
+  let place = takeLoginShellPlace(hungForMs);
 
   while (place === null && Date.now() < until) {
     await sleep(100);
-    place = takeLoginShellPlace();
+    place = takeLoginShellPlace(hungForMs);
   }
 
   const login = place === null ? null : await readLoginEnvironment(env);
@@ -366,15 +370,15 @@ async function enterLoginEnvironment(env: NodeJS.ProcessEnv, { tryForMs }: { try
     return;
   }
 
-  // A login shell that hung keeps its place until HUNG_LOGIN_SHELL_MS have passed.
+  // A login shell that hung keeps its place (HUNG_LOGIN_SHELL_MS).
   if (place !== null) fs.rmSync(place, { force: true });
 
   for (const name of Object.keys(env)) if (!login.has(name)) delete env[name];
   Object.assign(env, Object.fromEntries(login));
 }
 
-/** A file that stands for one login shell being waited for, or null while LOGIN_SHELL_PLACES of them are taken. */
-function takeLoginShellPlace(): string | null {
+/** A file that stands for one login shell being waited for, or null while LOGIN_SHELL_PLACES of them are taken. One older than `hungForMs` is free. */
+function takeLoginShellPlace(hungForMs: number): string | null {
   const dir = path.join(getUserHome(), '.teamai', 'login-shells');
 
   for (let place = 0; place < LOGIN_SHELL_PLACES; place++) {
@@ -384,7 +388,7 @@ function takeLoginShellPlace(): string | null {
       fs.mkdirSync(dir, { recursive: true });
       const taken = fs.statSync(file, { throwIfNoEntry: false });
 
-      if (taken && Date.now() - taken.mtimeMs > HUNG_LOGIN_SHELL_MS) fs.rmSync(file, { force: true });
+      if (taken && Date.now() - taken.mtimeMs > hungForMs) fs.rmSync(file, { force: true });
       fs.writeFileSync(file, '', { flag: 'wx' });
 
       return file;
