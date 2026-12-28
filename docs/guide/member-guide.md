@@ -98,7 +98,7 @@ teamai pull
 
 `pull` then leaves that server out, and `teamai doctor` stops reporting it.
 
-In a project, Codex lays the project's `[mcp_servers.<name>]` over the one in your `~/.codex/config.toml` key by key. When yours has a key the team's lacks, such as `command`, a header or `enabled`, `pull` leaves the team's out of the project's Codex config and says so, and `teamai doctor` reports it.
+In a project, Codex lays the project's `[mcp_servers.<name>]` over the one in your `~/.codex/config.toml` key by key. When yours is a server of its own, with a `command` or a `url`, and has a key the team's lacks, such as a header, `pull` leaves the team's out of the project's Codex config and says so, and `teamai doctor` reports it. An entry with neither, such as only `enabled = false`, changes the team's server.
 
 The list holds names, not kinds: excluding `tracker` leaves out both a skill and an MCP server the team calls `tracker`.
 

@@ -766,6 +766,11 @@ async function codexServersIn(file: string): Promise<JsonObject> {
   }
 }
 
+/** Whether Codex can start `own` as it stands: an entry with neither only changes a server another file defines. */
+function isCodexServer(own: JsonValue | undefined): boolean {
+  return isJsonObject(own) && (Object.hasOwn(own, 'command') || Object.hasOwn(own, 'url'));
+}
+
 /** Whether `own` has a key, at any depth, that stays when `over` is laid on it key by key. */
 function keepsKeyUnder(own: JsonValue | undefined, over: JsonValue | undefined): boolean {
   return isJsonObject(own) && isJsonObject(over)
@@ -1411,8 +1416,9 @@ export function desiredMcpForTarget(
     // Codex would mix the two: a command and a url stop it from starting, and the member's headers go to the team's address.
     if (target.under && rendered.entry.block !== undefined) {
       const { mcp_servers: servers } = parseToml(rendered.entry.block);
+      const own = target.under.servers[raw.name];
 
-      if (isJsonObject(servers) && keepsKeyUnder(target.under.servers[raw.name], servers[raw.name])) {
+      if (isJsonObject(servers) && isCodexServer(own) && keepsKeyUnder(own, servers[raw.name])) {
         skipped.push({
           tool: target.tool, server: raw.name, action: 'skipped', member: true, file: target.under.file,
           reason: `${target.under.file} has a server of this name, and ${mcpTargetAgent(target)} would mix the two`,

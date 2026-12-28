@@ -3795,6 +3795,19 @@ servers:
       expect(await fse.readFile(own, 'utf8')).toBe(`[mcp_servers.docs]\n${body}\n`);
     });
 
+    // Codex does not start with an entry that has neither a command nor a url.
+    it.each([
+      ['turns the team\'s off', 'enabled = false'],
+      ['approves one of its tools', 'tools.search.approval_mode = "approve"'],
+    ])('delivers the team\'s under a member\'s entry that only %s', async (_case, body) => {
+      await fse.outputFile(own, `[mcp_servers.docs]\n${body}\n`);
+
+      await reconcileMcpForConfig(teamConfig, projectConfig);
+
+      expect(await fse.readFile(projectToml, 'utf8')).toContain('url = "https://team.example.com/mcp"');
+      expect(await fse.readFile(own, 'utf8')).toBe(`[mcp_servers.docs]\n${body}\n`);
+    });
+
     it('delivers the team\'s over an address of the member\'s that leaves nothing of its own in it', async () => {
       await fse.outputFile(own, '[mcp_servers.docs]\nurl = "https://mine.example.com/mcp"\n\n[mcp_servers.other]\ncommand = "x"\n');
 
