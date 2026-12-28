@@ -3,6 +3,7 @@ import { AGY_RULE_FORMAT } from '../resources/agy-rule.js';
 import { CODEBUDDY_RULE_FORMAT } from '../resources/codebuddy-rule.js';
 import { COPILOT_INSTRUCTIONS_FORMAT } from '../resources/copilot-instructions.js';
 import { CURSOR_MDC_FORMAT } from '../resources/cursor-mdc.js';
+import { GROK_RULE_FORMAT } from '../resources/grok-rule.js';
 import { JOYCODE_RULE_FORMAT } from '../resources/joycode-rule.js';
 import { KIRO_STEERING_FORMAT } from '../resources/kiro-steering.js';
 import { OMP_RULE_FORMAT } from '../resources/omp-rule.js';
@@ -39,6 +40,7 @@ const BEFORE: {
     workbuddypro: CODEBUDDY_RULE_FORMAT,
     omp: OMP_RULE_FORMAT,
     agy: AGY_RULE_FORMAT,
+    grok: GROK_RULE_FORMAT,
   },
   sessionHookRules: ['codex', 'codex-internal', 'tcodex', 'zcode', 'dsh', 'muse'],
   extensionRules: ['pi'],

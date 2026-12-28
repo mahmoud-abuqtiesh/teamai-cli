@@ -89,7 +89,7 @@ The doc lands in the team's `learnings/` and appears for teammates on their next
    ```bash
    teamai push --skill skills/my-skill        # one skill
    # or
-   teamai push                                # review and push everything
+   teamai push                                # your edits to what the team has
    ```
 
    To publish into a specific role namespace: `teamai push --skill <path> --role <id>`.
@@ -144,7 +144,7 @@ Rule pre-sync leaves tools excluded by `enabledAgents` or `disabledAgents` untou
 When only team `paths` change, `applyTo` refreshes if the local file still matches
 a recorded version's generated copy; locally edited headers are kept.
 The copies push refreshes are recorded, so a later `teamai pull` still updates them.
-Oh My Pi and Kiro read only the top of their rules directories, so a namespaced
+Oh My Pi, Kiro and Grok read only the top of their rules directories, so a namespaced
 rule is written flat there (`rules/fe/style.md` as `fe.style.md`); an edit of that file
 pushes back to `rules/fe/style.md`. Push requires a delivery record for the flat copy.
 A personal file with that name is neither refreshed before push nor offered as
@@ -159,7 +159,8 @@ A new file in the rules directory of a tool with a rules format of its own
 member's own rule in that tool's format: push never offers it, and pull leaves
 it. To author a new team rule, write it as a plain `.md` in `.claude/rules/`
 (scope it with `paths:` frontmatter, which teamai renders into each tool's
-format), then run `teamai push`. A YAML comment after an unquoted glob stays
+format), then run `teamai push --file <that file> --path rules/<namespace>/<name>.md`:
+a plain `teamai push` leaves out what the team does not have yet. A YAML comment after an unquoted glob stays
 outside its scope: `paths: **/*.ts # TypeScript files` matches `**/*.ts`, including
 when written as a block-list entry under `paths:`.
 

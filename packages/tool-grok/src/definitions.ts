@@ -27,9 +27,9 @@ export const tools = {
       readGates: ['grok-folder-trust'],
     },
     rules: {
-      user: { channel: 'dir', format: 'verbatim', reads: [{ base: 'home', path: '.grok/rules', evidence: 'docs' }] },
+      user: { channel: 'dir', format: 'grok', reads: [{ base: 'home', path: '.grok/rules', evidence: 'docs' }] },
       project: {
-        channel: 'dir', format: 'verbatim',
+        channel: 'dir', format: 'grok',
         reads: [{ base: 'project', path: '.grok/rules', when: 'workspaceUnder', evidence: 'docs' }],
       },
     },

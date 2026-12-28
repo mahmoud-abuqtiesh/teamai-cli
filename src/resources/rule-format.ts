@@ -6,7 +6,7 @@ import type { RuleFormatId } from '@teamai/tool-core/definition';
  * a rules format of its own gets a render of it (`RULE_FORMATS`): Cursor and
  * JoyCode `.mdc`, Copilot `.instructions.md`, Kiro steering, Qoder, CodeBuddy
  * (which WorkBuddy shares), Oh My Pi, Trae and Antigravity CLI rules `.md` with their own
- * frontmatter. A tool with no rules format reads the team rules from a block
+ * frontmatter, Grok the team `.md` itself under a flat name. A tool with no rules format reads the team rules from a block
  * in a file of its own in user scope (`userRulesFile`, instruction-targets.ts),
  * or takes a verbatim `.md` copy.
  *
@@ -26,6 +26,7 @@ import { AGY_RULE_FORMAT } from './agy-rule.js';
 import { CODEBUDDY_RULE_FORMAT } from './codebuddy-rule.js';
 import { COPILOT_INSTRUCTIONS_FORMAT } from './copilot-instructions.js';
 import { CURSOR_MDC_FORMAT } from './cursor-mdc.js';
+import { GROK_RULE_FORMAT } from './grok-rule.js';
 import { JOYCODE_RULE_FORMAT } from './joycode-rule.js';
 import { KIRO_STEERING_FORMAT } from './kiro-steering.js';
 import { OMP_RULE_FORMAT } from './omp-rule.js';
@@ -70,6 +71,7 @@ const RULE_FORMATS = {
   codebuddy: CODEBUDDY_RULE_FORMAT,
   omp: OMP_RULE_FORMAT,
   agy: AGY_RULE_FORMAT,
+  grok: GROK_RULE_FORMAT,
 } as const satisfies Readonly<Record<RuleFormatId, RuleFormat>>;
 
 export function ruleFormatById(id: RuleFormatId): RuleFormat {

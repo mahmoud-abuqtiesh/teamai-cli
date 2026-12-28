@@ -4,7 +4,7 @@ import type { JsonSyntax } from '@teamai/shared/json';
 export type McpFormat = 'claude' | 'cursor' | 'buddy' | 'codex' | 'opencode' | 'copilot' | 'pi' | 'muse' | 'agy' | 'openclaw' | 'hermes' | 'dsh' | 'grok';
 
 /** The rule file formats teamai renders a team rule in (`src/resources/rule-format.ts`); a tool's rules directory names one, or takes the team `.md` verbatim. */
-export type RuleFormatId = 'cursor-mdc' | 'joycode' | 'copilot-instructions' | 'kiro-steering' | 'qoder' | 'trae' | 'codebuddy' | 'omp' | 'agy';
+export type RuleFormatId = 'cursor-mdc' | 'joycode' | 'copilot-instructions' | 'kiro-steering' | 'qoder' | 'trae' | 'codebuddy' | 'omp' | 'agy' | 'grok';
 
 /**
  * The ids a descriptor names in tables a family or the app owns: other tools, its launch profile, its session
