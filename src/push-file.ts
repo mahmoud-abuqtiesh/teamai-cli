@@ -42,6 +42,8 @@ export interface PushFileOptions {
   carried?: string[];
   branch?: string;
   direct?: boolean;
+  from?: string;
+  message?: string;
 }
 
 /** Whether a push names one file or its destination: the route this module owns, not push's scan. */
@@ -85,7 +87,7 @@ function destinationOf(teamPath: string): Destination | { refusal: string } {
 }
 
 /** A refusal: printed, with exit code 2 for a usage error and 1 otherwise. */
-function refuse(message: string, code: 1 | 2 = 1): void {
+export function refuse(message: string, code: 1 | 2 = 1): void {
   log.error(message);
   process.exitCode = code;
 }
@@ -95,7 +97,14 @@ function messageOf(cause: unknown): string {
 }
 
 /** What a push of one file reached: the branch it pushed and the title of its request, and the request it updated, when one was open. */
-type Pushed = { kind: 'pushed'; branch: string; title: string; updated?: string } | { kind: 'stopped' };
+export type Pushed = { kind: 'pushed'; branch: string; title: string; updated?: string } | { kind: 'stopped' };
+
+/** The team clone a change is committed in, and what the command asked of its branch. */
+export interface TeamClone {
+  teamRoot: string; branch?: string; dryRun: boolean; username: string; localProvider?: string;
+  /** The host reviews a branch that stays in the clone. */
+  local: boolean;
+}
 
 /** The route `push` takes for `--file` and `--path`. `result.completed` is set once a pull request is open or updated. */
 export async function pushFile(options: GlobalOptions & PushFileOptions, result?: { completed: boolean }): Promise<void> {
@@ -128,6 +137,16 @@ export async function pushFile(options: GlobalOptions & PushFileOptions, result?
     return;
   }
 
+  await openReview(
+    options, `Adds ${destination.teamPath} exactly as given, with teamai push --file --path.`,
+    (clone) => proposeFile({ source, isExecutable: (stat.mode & 0o111) !== 0, destination, ...clone }), result,
+  );
+}
+
+/** Runs `propose` on the team clone under its lock, then opens the pull request of the branch it pushed, or updates the open one. */
+export async function openReview(
+  options: GlobalOptions & PushFileOptions, description: string, propose: (clone: TeamClone) => Promise<Pushed>, result?: { completed: boolean },
+): Promise<void> {
   const { localConfig, teamConfig } = await autoDetectInit(undefined, { dryRun: options.dryRun });
   assertNotReadOnly(localConfig, 'teamai push');
   const teamRoot = localConfig.repo.localPath;
@@ -149,8 +168,8 @@ export async function pushFile(options: GlobalOptions & PushFileOptions, result?
   try {
     const provider = getProvider(localConfig.provider ?? teamConfig.provider);
 
-    const pushed = await proposeFile({
-      source, isExecutable: (stat.mode & 0o111) !== 0, destination, teamRoot, branch: options.branch, dryRun: options.dryRun === true, username: localConfig.username,
+    const pushed = await propose({
+      teamRoot, branch: options.branch, dryRun: options.dryRun === true, username: localConfig.username,
       localProvider: localConfig.provider, local: reviewsUnpushedBranch(teamConfig, localConfig),
     });
 
@@ -166,7 +185,7 @@ export async function pushFile(options: GlobalOptions & PushFileOptions, result?
     }
 
     const prUrl = await createPrWithFallback(
-      teamConfig, localConfig, pushed.branch, pushed.title, `Adds ${destination.teamPath} exactly as given, with teamai push --file --path.`,
+      teamConfig, localConfig, pushed.branch, pushed.title, description,
       { reuseExisting: pushed.updated !== undefined },
     );
 
@@ -185,9 +204,8 @@ export async function pushFile(options: GlobalOptions & PushFileOptions, result?
  * With `local` the commit becomes a branch of the clone and origin is asked nothing about `branch`.
  */
 async function proposeFile({ source, isExecutable, destination, teamRoot, branch: requested, dryRun, username, localProvider, local }: {
-  source: string; isExecutable: boolean; destination: Destination; teamRoot: string; branch?: string; dryRun: boolean; username: string;
-  localProvider?: string; local: boolean;
-}): Promise<Pushed> {
+  source: string; isExecutable: boolean; destination: Destination;
+} & TeamClone): Promise<Pushed> {
   const { teamPath } = destination;
   // In single-repo mode the team root is .teamai/ of the project repo, so a team path sits under that prefix in its
   // tree. Every command runs at the top level, where git reads a path as one from the root of the tree.
@@ -202,19 +220,10 @@ async function proposeFile({ source, isExecutable, destination, teamRoot, branch
     return { kind: 'stopped' };
   }
 
-  const spin = (await spinner(`Fetching ${defaultBranch}...`)).start();
+  const base = await fetchedBase(git, defaultBranch);
 
-  try {
-    await git.fetch(['origin', defaultBranch]);
-    spin.succeed(`Up to date with origin/${defaultBranch}`);
-  } catch (error) {
-    spin.fail(`Could not fetch ${defaultBranch}: ${messageOf(error)}`);
-    process.exitCode = 1;
+  if (base === undefined) return { kind: 'stopped' };
 
-    return { kind: 'stopped' };
-  }
-
-  const base = (await git.revparse([`refs/remotes/origin/${defaultBranch}`])).trim();
   const placement = await placementAt(git, { base, prefix, destination });
 
   if (placement.kind === 'refused') {
@@ -253,10 +262,62 @@ async function proposeFile({ source, isExecutable, destination, teamRoot, branch
   }
 
   const title = `[teamai] ${existing ? 'Update' : 'Add'} ${teamPath} from ${username}`;
+
+  const tree = await withTemporaryIndex(top, async (indexed) => {
+    await indexed(['read-tree', base]);
+    await indexed(['update-index', '--add', '--cacheinfo', `${existing?.mode ?? (isExecutable ? '100755' : '100644')},${blob},${prefix}${teamPath}`]);
+
+    return indexed(['write-tree']);
+  });
+
+  return publishTree({ git, top, base, tree, title, subject: teamPath, branch, isNamed: requested !== undefined, defaultBranch, localProvider, local });
+}
+
+/** The commit origin's default branch is at once fetched, or undefined when the fetch failed, which is reported. */
+export async function fetchedBase(git: ReturnType<typeof createGit>, defaultBranch: string): Promise<string | undefined> {
+  const spin = (await spinner(`Fetching ${defaultBranch}...`)).start();
+
+  try {
+    await git.fetch(['origin', defaultBranch]);
+    spin.succeed(`Up to date with origin/${defaultBranch}`);
+  } catch (error) {
+    spin.fail(`Could not fetch ${defaultBranch}: ${messageOf(error)}`);
+    process.exitCode = 1;
+
+    return undefined;
+  }
+
+  return (await git.revparse([`refs/remotes/origin/${defaultBranch}`])).trim();
+}
+
+/** Runs a git command on the temporary index, with `input` on its stdin. */
+export type IndexedGit = (args: string[], input?: string) => Promise<string>;
+
+/** Runs `build` with git in `cwd` on a temporary index, which starts empty. */
+export async function withTemporaryIndex<T>(cwd: string, build: (indexed: IndexedGit) => Promise<T>, repository: NodeJS.ProcessEnv = {}): Promise<T> {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'teamai-push-file-'));
+
+  try {
+    const env = { ...withoutGitRepositoryEnv(), ...repository, GIT_INDEX_FILE: path.join(directory, 'index') };
+
+    return await build((args, input) => new Promise((resolve, reject) => {
+      const child = execFile('git', args, { cwd, env }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
+      child.stdin?.end(input);
+    }));
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
+
+/** Commits `tree` on `base` as `branch` and pushes it, or keeps it in the clone with `local`. `isNamed` is false for a generated branch, which no request can have. */
+export async function publishTree({ git, top, base, tree, title, subject, branch, isNamed, defaultBranch, localProvider, local }: {
+  git: ReturnType<typeof createGit>; top: string; base: string; tree: string; title: string; subject: string; branch: string; isNamed: boolean;
+  defaultBranch: string; localProvider?: string; local: boolean;
+}): Promise<Pushed> {
   // Rebuilding a branch replaces its commits, so only the branch of an open pull request is rebuilt: that request is
   // what the rebuild updates. When the host cannot say, the branch is left alone too.
   const [tip] = local ? [] : (await git.raw(['ls-remote', 'origin', `refs/heads/${branch}`])).trim().split(/\s+/);
-  const updated = tip || (local && requested) ? await openRequestOf(top, { branch, target: defaultBranch }) : undefined;
+  const updated = tip || (local && isNamed) ? await openRequestOf(top, { branch, target: defaultBranch }) : undefined;
 
   if (tip && updated === undefined) {
     refuse(`--branch ${branch} already exists on origin and teamai found no open pull request of it, so it is not rebuilt. Name a new branch, or the branch of your open pull request.`, 2);
@@ -264,38 +325,24 @@ async function proposeFile({ source, isExecutable, destination, teamRoot, branch
     return { kind: 'stopped' };
   }
 
-  const index = await fs.mkdtemp(path.join(os.tmpdir(), 'teamai-push-file-'));
+  const commit = (await git.raw(['commit-tree', tree, '-p', base, '-m', title])).trim();
+  const pushSpin = (await spinner(`Pushing ${subject}...`)).start();
 
   try {
-    const env = { ...withoutGitRepositoryEnv(), GIT_INDEX_FILE: path.join(index, 'index') };
+    const lease = tip ? [`--force-with-lease=refs/heads/${branch}:${tip}`] : [];
 
-    const indexed = (args: string[]): Promise<string> => new Promise((resolve, reject) => {
-      execFile('git', args, { cwd: top, env }, (error, stdout) => (error ? reject(error) : resolve(stdout.trim())));
-    });
+    if (local) await git.raw(['update-ref', `refs/heads/${branch}`, commit]);
+    else await git.push([...lease, 'origin', `${commit}:refs/heads/${branch}`]);
 
-    await indexed(['read-tree', base]);
-    await indexed(['update-index', '--add', '--cacheinfo', `${existing?.mode ?? (isExecutable ? '100755' : '100644')},${blob},${prefix}${teamPath}`]);
-    const commit = (await git.raw(['commit-tree', await indexed(['write-tree']), '-p', base, '-m', title])).trim();
-    const pushSpin = (await spinner(`Pushing ${teamPath}...`)).start();
+    pushSpin.succeed(local ? `Committed on local branch ${branch}` : `Pushed branch ${branch}`);
 
-    try {
-      const lease = tip ? [`--force-with-lease=refs/heads/${branch}:${tip}`] : [];
+    return { kind: 'pushed', branch, title, updated };
+  } catch (error) {
+    pushSpin.fail(`Push failed: ${messageOf(error)}`);
+    logDangerousChangeHint(messageOf(error), localProvider);
+    process.exitCode = 1;
 
-      if (local) await git.raw(['update-ref', `refs/heads/${branch}`, commit]);
-      else await git.push([...lease, 'origin', `${commit}:refs/heads/${branch}`]);
-
-      pushSpin.succeed(local ? `Committed on local branch ${branch}` : `Pushed branch ${branch}`);
-
-      return { kind: 'pushed', branch, title, updated };
-    } catch (error) {
-      pushSpin.fail(`Push failed: ${messageOf(error)}`);
-      logDangerousChangeHint(messageOf(error), localProvider);
-      process.exitCode = 1;
-
-      return { kind: 'stopped' };
-    }
-  } finally {
-    await fs.rm(index, { recursive: true, force: true });
+    return { kind: 'stopped' };
   }
 }
 

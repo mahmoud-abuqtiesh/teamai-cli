@@ -44,6 +44,8 @@ Generated: do not edit by hand. Regenerate with
   - `--direct` — Commit straight to the default branch and open no review; only for members teamai.yaml lists in directPushers
   - `--file <local file>` — Push exactly this local file, byte for byte, to the team path --path names, as a pull request. No other change in the team clone joins it; requires --path
   - `--path <team path>` — Where --file goes in the team repo, such as benchmarks/frontend/tasks/pod-startup.yaml or scorers/review.md. Placed exactly there, never relocated; cannot combine with --skill, --role, --project, --shared, --all or --carried
+  - `--from <checkout>` — Push everything this checkout of the team repo changes, as one pull request: README, manifests, moved and deleted files, and files you have not committed. Pushing the same branch again updates the request. Combines with --branch and --message only
+  - `--message <text>` — Title of the --from pull request; the lines after the first are its description
   - `--carried <path@blob>` — Override the stop for a push that would overwrite or delete a placed agent file a teammate changed. Use it only after carrying that change into your root copy, with the value the stop printed; a later team edit stops the push again. Repeatable
 
 ## pull

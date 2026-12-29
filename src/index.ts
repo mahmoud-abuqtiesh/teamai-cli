@@ -249,6 +249,9 @@ program
     + 'No other change in the team clone joins it; requires --path')
   .option('--path <team path>', 'Where --file goes in the team repo, such as benchmarks/frontend/tasks/pod-startup.yaml or scorers/review.md. '
     + 'Placed exactly there, never relocated; cannot combine with --skill, --role, --project, --shared, --all or --carried')
+  .option('--from <checkout>', 'Push everything this checkout of the team repo changes, as one pull request: README, manifests, moved and deleted files, '
+    + 'and files you have not committed. Pushing the same branch again updates the request. Combines with --branch and --message only')
+  .option('--message <text>', 'Title of the --from pull request; the lines after the first are its description')
   .option('--carried <path@blob>', 'Override the stop for a push that would overwrite or delete a placed agent file a teammate changed. '
     + 'Use it only after carrying that change into your root copy, with the value the stop printed; '
     + 'a later team edit stops the push again. Repeatable', (val: string, acc: string[]) => acc.concat(val), [])
@@ -256,12 +259,14 @@ program
     const globalOpts = program.opts<GlobalOptions>();
     // --file and --path name one file and its destination: no scan, no placement.
     const { isFilePush, pushFile } = await import('./push-file.js');
+    const { isCheckoutPush, pushCheckout } = await import('./push-checkout.js');
     const { push } = await import('./push.js');
     // Only notify when a real push actually happened — not on dry-run, cancel,
     // no-change, or a handled failure (#702 follow-up).
     const outcome = { completed: false };
     const options = { ...globalOpts, ...cmdOpts };
-    await reportNotInitialized(() => (isFilePush(options) ? pushFile(options, outcome) : push(options, outcome)));
+    const run = isCheckoutPush(options) ? pushCheckout : isFilePush(options) ? pushFile : push;
+    await reportNotInitialized(() => run(options, outcome));
 
     if (outcome.completed) await notifyWebhook('push');
   });

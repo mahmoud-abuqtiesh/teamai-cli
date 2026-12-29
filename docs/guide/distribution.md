@@ -105,6 +105,22 @@ sharing:
 
 `teamai push` sends every distributed resource type — skills, rules, agents, docs, env, hooks, mcp, models, claudemd, learnings, wiki, workflows, prompts, scorers, and benchmarks — with `--project` and `--role` namespace placement. A resource the team does not have yet goes out only when you name it: its number, `--skill <path>`, `--file` with `--path`, or `--all`. Enter, and a run with no terminal, take only what the team already has.
 
+### Send a whole checkout
+
+The README, the manifests, and moved or deleted files are not resources of a tool folder.
+Change them in a clone or worktree of the team repo, then send everything it changes as one pull request:
+
+```bash
+teamai push --from ~/team-repo --dry-run                       # lists the files
+teamai push --from ~/team-repo --message "Split the infra project"
+```
+
+- Run it in a project that uses that team repo. Files you have not committed go out too; ignored files do not.
+- The lines of `--message` after the first become the description.
+- The checkout must contain the latest default branch, or the push stops: its older files would undo what the team changed since.
+- Pushing the same branch of the checkout again updates the open pull request. On the default branch each push opens a new one, unless `--branch` names it.
+- It is not available in self mode, where the team repo is the project's own.
+
 ### Shared instructions: `claudemd/` or `agentsmd/`
 
 Shared instructions live in `claudemd/` in the team repo. A team whose convention is `AGENTS.md` can name that directory `agentsmd/` instead — Claude Code reads `AGENTS.md` natively, and the directory name otherwise carries no meaning: the namespace layout, the per-tool delivery and the file format are the same under either name.
